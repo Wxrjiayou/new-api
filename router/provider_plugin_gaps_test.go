@@ -433,7 +433,8 @@ func TestGapsKeyExchange(t *testing.T) {
 	}{
 		"a token serves many requests":        {posts: 2, status: http.StatusOK, exchanges: 1, sends: 2},
 		"a rejected token is exchanged again": {rejected: func(bearer string) bool { return bearer == "Bearer tok-1" }, posts: 1, status: http.StatusOK, exchanges: 2, sends: 2},
-		"a second rejection is an error":      {rejected: func(string) bool { return true }, posts: 1, status: http.StatusUnauthorized, exchanges: 2, sends: 2, disabled: true},
+		// dev: the upstream 401 reaches the client as 503 Overloaded (NormalizeUpstreamError).
+		"a second rejection is an error":      {rejected: func(string) bool { return true }, posts: 1, status: http.StatusServiceUnavailable, exchanges: 2, sends: 2, disabled: true},
 		"a returned error is a channel error": {tokenStatus: http.StatusForbidden, posts: 1, status: http.StatusUnauthorized, exchanges: 1, disabled: true},
 		"a throw keeps the channel":           {tokenStatus: http.StatusBadGateway, posts: 1, status: http.StatusInternalServerError, exchanges: 1},
 	} {
@@ -631,7 +632,9 @@ export function convertStreamEvent(ctx, input) {
 		outcome := newVendor(t, eventStreamFrame("exception", "throttlingException", `{"message":"slow down"}`))
 
 		assert.Equal(t, http.StatusTooManyRequests, outcome.status, outcome.body)
-		assert.Contains(t, outcome.body, "slow down")
+		// dev: upstream 429 messages are hidden behind Overloaded (NormalizeUpstreamError).
+		assert.Contains(t, outcome.body, "Overloaded")
+		assert.NotContains(t, outcome.body, "slow down")
 		assert.Zero(t, outcome.quota)
 	})
 
