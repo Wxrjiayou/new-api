@@ -411,7 +411,6 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 		return
 	}
 	logger.LogWarn(c, common.LogText("claude stream ended without message_stop (%s), sending terminal events", endReason))
-	helper.ExtendWriteDeadline(c)
 	if openBlock >= 0 {
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "content_block_stop"}, fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, openBlock))
 	}
