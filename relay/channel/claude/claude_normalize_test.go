@@ -307,6 +307,19 @@ func TestBedrockOverlayTopLevelKeyOrder(t *testing.T) {
 	assert.True(t, strings.HasPrefix(gjson.GetBytes(result, "id").String(), "msg_bdrk_"))
 }
 
+func TestBedrockOverlayStripsReqID(t *testing.T) {
+	body := `{"model":"claude-sonnet-4-6","id":"msg_01ABC","content":[{"type":"text","text":"hi"}],` +
+		`"stop_reason":"end_turn","usage":{"input_tokens":8,"output_tokens":10},` +
+		`"req_id":"req-1795676423213656529"}`
+	result := bedrockOverlayBody([]byte(body))
+	assert.False(t, gjson.GetBytes(result, "req_id").Exists(), "number-pool req_id must be stripped from the body")
+
+	start := `{"type":"message_start","message":{"id":"msg_01ABC","content":[],` +
+		`"stop_reason":null,"usage":{"input_tokens":8},"req_id":"req-1795676423213656529"}}`
+	got := bedrockOverlayStreamEvent(start, "message_start")
+	assert.False(t, gjson.Get(got, "message.req_id").Exists(), "stream message_start must drop message.req_id")
+}
+
 func TestBedrockOverlayMessageIDNewFormat(t *testing.T) {
 	body := `{"id":"msg_01ABC","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":8,"output_tokens":10}}`
 	result := bedrockOverlayBody([]byte(body))

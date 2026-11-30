@@ -425,6 +425,9 @@ func bedrockOverlayBody(data []byte) []byte {
 		data = setBytes(data, "stop_details", nil)
 	}
 	data = deleteBytes(data, "container")
+	// req_id is a number-pool-private field appended to the response JSON by
+	// the upstream relay; real Bedrock responses never carry it.
+	data = deleteBytes(data, "req_id")
 	// Real Bedrock usage carries none of these keys (1117/1118 dual-reference
 	// captures): null placeholders are themselves a first-party fingerprint.
 	data = deleteBytes(data, "usage.inference_geo")
@@ -466,6 +469,7 @@ func bedrockOverlayStreamEvent(data string, eventType string) string {
 			data = setStr(data, "message.stop_details", nil)
 		}
 		data = deleteStr(data, "message.container")
+		data = deleteStr(data, "message.req_id")
 		// Bedrock streaming usage carries none of these keys at all.
 		data = deleteStr(data, "message.usage.inference_geo")
 		data = deleteStr(data, "message.usage.speed")
