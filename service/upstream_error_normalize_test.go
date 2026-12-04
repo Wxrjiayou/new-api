@@ -47,6 +47,8 @@ func TestClassifyUpstreamError_GWhitelist(t *testing.T) {
 		{"tool_result block", "tool_result block has wrong format", 400},
 		{"image exceeds", "image exceeds maximum size", 400},
 		{"content length exceeds", "content length exceeds limit", 400},
+		{"claude client version too old", "Claude Code 2.1.141 does not support this model; version 2.1.280 or newer is required. Run 'claude update', or update the Claude desktop app, then try again.", 400},
+		{"claude client version too old without command", "Claude Code 2.1.141 does not support this model; version 2.1.280 or newer is required.", 400},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

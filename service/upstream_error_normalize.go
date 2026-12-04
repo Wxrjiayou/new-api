@@ -63,6 +63,10 @@ var gWhitelistKeywords = []string{
 	"does not support oneof",
 	"does not support allof",
 	"does not support anyof",
+	// A client too old for the model is a user-fixable error, so it must reach
+	// the client instead of being hidden as an overloaded upstream.
+	"does not support this model",
+	"claude update",
 	"tool_result block",
 	"image exceeds",
 	"上下文长度",
