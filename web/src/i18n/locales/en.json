@@ -5392,6 +5392,8 @@
     "Refund Details": "Refund Details",
     "Refused": "Refused",
     "Refused by {{name}}: {{message}} (code: {{code}})": "Refused by {{name}}: {{message}} (code: {{code}})",
+    "Refusal": "Refusal",
+    "Refused by upstream": "Refused by upstream",
     "Refuses the request when it fails": "Refuses the request when it fails",
     "Regenerate": "Regenerate",
     "Regenerate Backup Codes": "Regenerate Backup Codes",

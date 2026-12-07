@@ -5385,6 +5385,8 @@
     "Refund Details": "Détails du remboursement",
     "Refused": "Refusée",
     "Refused by {{name}}: {{message}} (code: {{code}})": "Refusée par {{name}} : {{message}} (code : {{code}})",
+    "Refusal": "Refus",
+    "Refused by upstream": "Refusé par le fournisseur",
     "Refuses the request when it fails": "Refuse la requête en cas d’erreur",
     "Regenerate": "Régénérer",
     "Regenerate Backup Codes": "Régénérer les codes de secours",

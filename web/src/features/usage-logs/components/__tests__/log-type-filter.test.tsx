@@ -128,3 +128,19 @@ it('marks only retired log types as deprecated while keeping historical filters 
     expect(router.state.location.search).toMatchObject({ type: ['7'], page: 1 })
   )
 })
+
+it('offers a standalone refusal type that searches with its sentinel value', async () => {
+  const router = await renderFilter()
+  await userEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+  const option = screen.getByRole('option', { name: 'Refusal' })
+  expect(within(option).queryByText('Deprecated')).not.toBeInTheDocument()
+
+  await userEvent.click(option)
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      type: ['-1'],
+      page: 1,
+    })
+  )
+})

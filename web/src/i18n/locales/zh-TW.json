@@ -5385,6 +5385,8 @@
     "Refund Details": "退款詳情",
     "Refused": "拒絕",
     "Refused by {{name}}: {{message}} (code: {{code}})": "被 {{name}} 拒絕：{{message}}（代碼：{{code}}）",
+    "Refusal": "拒答",
+    "Refused by upstream": "上游拒答",
     "Refuses the request when it fails": "出錯時拒絕請求",
     "Regenerate": "重新生成",
     "Regenerate Backup Codes": "重新生成備用代碼",

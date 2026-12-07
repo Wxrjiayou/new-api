@@ -68,6 +68,13 @@ export const LOG_TYPE_ENUM = {
  */
 export const LOG_TYPE_ALL_VALUE = '0' as const
 
+/**
+ * Filter sentinel for zero-output refusals. Never a stored log type: the
+ * backend translates it into consume logs with zero completion tokens and a
+ * Claude refusal stop reason.
+ */
+export const LOG_TYPE_REFUSAL_VALUE = '-1' as const
+
 // ============================================================================
 // Time Range Presets
 // ============================================================================
@@ -116,6 +123,11 @@ export const LOG_TYPE_FILTERS = [
         type.value === LOG_TYPE_ENUM.LOGIN,
     })
   ),
+  {
+    label: 'Refusal',
+    value: LOG_TYPE_REFUSAL_VALUE,
+    deprecated: false,
+  },
 ] as const
 
 // ============================================================================

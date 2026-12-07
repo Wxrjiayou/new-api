@@ -5385,6 +5385,8 @@
     "Refund Details": "Детали возврата",
     "Refused": "Отклонено",
     "Refused by {{name}}: {{message}} (code: {{code}})": "Отклонено {{name}}: {{message}} (код: {{code}})",
+    "Refusal": "Отказ",
+    "Refused by upstream": "Отказ со стороны провайдера",
     "Refuses the request when it fails": "Отклоняет запрос при сбое",
     "Regenerate": "Перегенерировать",
     "Regenerate Backup Codes": "Сгенерировать резервные коды",

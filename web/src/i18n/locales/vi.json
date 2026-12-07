@@ -5385,6 +5385,8 @@
     "Refund Details": "Chi tiết hoàn tiền",
     "Refused": "Từ chối",
     "Refused by {{name}}: {{message}} (code: {{code}})": "Bị {{name}} từ chối: {{message}} (mã: {{code}})",
+    "Refusal": "Từ chối",
+    "Refused by upstream": "Bị nhà cung cấp từ chối",
     "Refuses the request when it fails": "Từ chối yêu cầu khi lỗi",
     "Regenerate": "Tạo lại",
     "Regenerate Backup Codes": "Tạo lại Mã dự phòng",

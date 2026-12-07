@@ -45,6 +45,7 @@ describe('log cost display', () => {
       Subscription: 'Subscription',
       Wallet: 'Wallet',
       'Includes tool-call surcharge': 'Includes tool-call surcharge',
+      'Refused by upstream': 'Refused by upstream',
     })
   })
 
@@ -115,7 +116,9 @@ describe('log cost display', () => {
 
     expect(screen.getByText('$0.025')).toBeVisible()
     expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
-    expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('img', { name: 'Wallet' })
+    ).not.toBeInTheDocument()
   })
 
   test('keeps legacy cost visible without inventing a funding source', () => {
@@ -229,5 +232,59 @@ describe('log cost display', () => {
     expect(
       screen.getByRole('img', { name: 'Includes tool-call surcharge' })
     ).toHaveAttribute('data-tool-surcharge-indicator', 'true')
+  })
+
+  test('marks a zero-output refusal next to the cost', () => {
+    renderCost({
+      quota: 5000,
+      other: { stop_reason: 'refusal' },
+      outputTokens: 0,
+    })
+
+    expect(screen.getByText('$0.01')).toBeVisible()
+    const marker = screen.getByRole('img', { name: 'Refused by upstream' })
+    expect(marker).toHaveAttribute('data-refusal-indicator', 'true')
+    expect(marker).toHaveAttribute('tabindex', '0')
+    expect(screen.queryByText('Refused by upstream')).not.toBeInTheDocument()
+  })
+
+  test('does not mark a refusal that produced output', () => {
+    renderCost({
+      quota: 5000,
+      other: { stop_reason: 'refusal' },
+      outputTokens: 12,
+    })
+
+    expect(
+      screen.queryByRole('img', { name: 'Refused by upstream' })
+    ).not.toBeInTheDocument()
+  })
+
+  test('does not mark a zero-output log without a refusal stop reason', () => {
+    renderCost({ quota: 5000, other: {}, outputTokens: 0 })
+
+    expect(
+      screen.queryByRole('img', { name: 'Refused by upstream' })
+    ).not.toBeInTheDocument()
+  })
+
+  test('reveals the refusal label on hover and keyboard focus', async () => {
+    const user = userEvent.setup()
+    renderCost({
+      quota: 5000,
+      other: { stop_reason: 'refusal' },
+      outputTokens: 0,
+    })
+
+    const marker = screen.getByRole('img', { name: 'Refused by upstream' })
+    await user.hover(marker)
+    expect(await screen.findByText('Refused by upstream')).toBeVisible()
+    await user.unhover(marker)
+    await waitFor(() =>
+      expect(screen.queryByText('Refused by upstream')).not.toBeInTheDocument()
+    )
+    await user.tab()
+    expect(marker).toHaveFocus()
+    expect(await screen.findByText('Refused by upstream')).toBeVisible()
   })
 })

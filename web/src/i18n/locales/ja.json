@@ -5385,6 +5385,8 @@
     "Refund Details": "返金詳細",
     "Refused": "拒否",
     "Refused by {{name}}: {{message}} (code: {{code}})": "{{name}} により拒否されました：{{message}}（コード：{{code}}）",
+    "Refusal": "拒否",
+    "Refused by upstream": "上流による拒否",
     "Refuses the request when it fails": "エラー時はリクエストを拒否",
     "Regenerate": "再生成",
     "Regenerate Backup Codes": "バックアップコードを再生成",

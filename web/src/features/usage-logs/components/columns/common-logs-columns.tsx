@@ -752,6 +752,7 @@ export function useCommonLogsColumns(
               quota={quota}
               other={other}
               showBillingSource={showBillingSource}
+              outputTokens={log.completion_tokens}
             />
           )
         },

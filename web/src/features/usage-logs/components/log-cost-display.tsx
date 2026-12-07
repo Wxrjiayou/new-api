@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   CrownIcon,
+  MessageBlockedIcon,
   Wallet01Icon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons'
@@ -41,6 +42,7 @@ interface LogCostDisplayProps {
   quota: number
   other: LogOtherData | null
   showBillingSource?: boolean
+  outputTokens?: number
 }
 
 function ToolSurchargeMarker() {
@@ -78,10 +80,41 @@ function ToolSurchargeMarker() {
   )
 }
 
+function RefusalMarker() {
+  const { t } = useTranslation()
+  const label = t('Refused by upstream')
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Badge
+            variant='destructive'
+            className='h-5 min-w-5 cursor-help gap-0 rounded-full px-1'
+            role='img'
+            aria-label={label}
+            tabIndex={0}
+            data-refusal-indicator='true'
+          >
+            <HugeiconsIcon
+              icon={MessageBlockedIcon}
+              strokeWidth={2}
+              aria-hidden='true'
+            />
+          </Badge>
+        }
+      />
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 export function LogCostDisplay(props: LogCostDisplayProps) {
   const { t } = useTranslation()
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
+  const isRefusal =
+    props.outputTokens === 0 && props.other?.stop_reason === 'refusal'
   const quota = isSubscription
     ? (props.other?.subscription_consumed ?? props.quota)
     : props.quota
@@ -134,6 +167,7 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
           ) : null}
           <span className='whitespace-nowrap'>{formatLogQuota(quota)}</span>
         </StatusBadge>
+        {isRefusal ? <RefusalMarker /> : null}
         {showToolSurcharge ? <ToolSurchargeMarker /> : null}
       </div>
     </TooltipProvider>

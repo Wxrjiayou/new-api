@@ -89,6 +89,11 @@ const (
 	LogTypeError   = 5
 	LogTypeRefund  = 6
 	LogTypeLogin   = 7
+
+	// LogTypeFilterRefusal is a usage-log list/stat filter value, never stored
+	// in logs.type. It selects billed consume logs whose upstream answer was
+	// refused with no output.
+	LogTypeFilterRefusal = -1
 )
 
 func ensureLogRequestId(log *Log) {
@@ -494,7 +499,13 @@ type LogFilter struct {
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
-	if f.Type != LogTypeUnknown {
+	switch f.Type {
+	case LogTypeUnknown:
+	case LogTypeFilterRefusal:
+		tx = tx.Where("logs.type = ?", LogTypeConsume).
+			Where("logs.completion_tokens = 0").
+			Where("logs.other LIKE ?", "%"+claudeRefusalRejectFragment+"%")
+	default:
 		tx = tx.Where("logs.type = ?", f.Type)
 	}
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", f.ModelName); err != nil {
@@ -729,6 +740,12 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 
 	tx = tx.Where("type = ?", LogTypeConsume)
 	rpmTpmQuery = rpmTpmQuery.Where("type = ?", LogTypeConsume)
+	if logType == LogTypeFilterRefusal {
+		refusalWhere := "completion_tokens = 0 AND other LIKE ?"
+		refusalPattern := "%" + claudeRefusalRejectFragment + "%"
+		tx = tx.Where(refusalWhere, refusalPattern)
+		rpmTpmQuery = rpmTpmQuery.Where(refusalWhere, refusalPattern)
+	}
 
 	// 只统计最近60秒的rpm和tpm
 	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())

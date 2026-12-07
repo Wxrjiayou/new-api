@@ -242,3 +242,83 @@ func TestLogFormattingPreservesLargeIntegerLexemes(t *testing.T) {
 		assert.Equal(t, unprivileged, adminLogs[0].Other)
 	})
 }
+
+// A refusal is stored as an admin-only reject reason, but every role must see
+// that the upstream refused. The projection derives a public stop_reason.
+func TestRefusalStopReasonIsVisibleToEveryRole(t *testing.T) {
+	refusalOther := common.MapToJsonStr(map[string]any{
+		"admin_info": map[string]any{
+			"reject_reason": "claude_stop_reason=refusal",
+		},
+	})
+
+	tests := []struct {
+		name      string
+		format    func([]*Log)
+		wantAdmin bool
+	}{
+		{"user", func(logs []*Log) { formatUserLogs(logs, 0) }, false},
+		{"admin", FormatAdminLogs, true},
+		{"root", FormatRootLogs, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := []*Log{{Other: refusalOther}}
+			tt.format(logs)
+
+			parsed, err := common.StrToMap(logs[0].Other)
+			require.NoError(t, err)
+			assert.Equal(t, "refusal", parsed["stop_reason"])
+
+			adminInfo, hasAdminInfo := parsed["admin_info"].(map[string]any)
+			if tt.wantAdmin {
+				require.True(t, hasAdminInfo)
+				assert.Equal(t, "claude_stop_reason=refusal", adminInfo["reject_reason"])
+			} else {
+				assert.False(t, hasAdminInfo)
+			}
+		})
+	}
+}
+
+func TestRefusalStopReasonFromLegacyTopLevelRejectReason(t *testing.T) {
+	logs := []*Log{{Other: common.MapToJsonStr(map[string]any{
+		"reject_reason": "claude_stop_reason=refusal",
+	})}}
+
+	formatUserLogs(logs, 0)
+
+	parsed, err := common.StrToMap(logs[0].Other)
+	require.NoError(t, err)
+	assert.Equal(t, "refusal", parsed["stop_reason"])
+	assert.NotContains(t, parsed, "reject_reason")
+}
+
+func TestRefusalStopReasonIgnoresOtherRejectReasons(t *testing.T) {
+	logs := []*Log{{Other: common.MapToJsonStr(map[string]any{
+		"admin_info": map[string]any{
+			"reject_reason": "openai_finish_reason=content_filter",
+		},
+	})}}
+
+	formatUserLogs(logs, 0)
+
+	parsed, err := common.StrToMap(logs[0].Other)
+	require.NoError(t, err)
+	assert.NotContains(t, parsed, "stop_reason")
+}
+
+func TestRefusalStopReasonIgnoresContentThatMentionsThePhrase(t *testing.T) {
+	logs := []*Log{{Other: common.MapToJsonStr(map[string]any{
+		"content_parts": []map[string]any{{
+			"key":    "Upstream returned an error",
+			"params": map[string]any{"reason": "claude_stop_reason=refusal"},
+		}},
+	})}}
+
+	formatUserLogs(logs, 0)
+
+	parsed, err := common.StrToMap(logs[0].Other)
+	require.NoError(t, err)
+	assert.NotContains(t, parsed, "stop_reason")
+}

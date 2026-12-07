@@ -14,6 +14,17 @@ const (
 	logOtherRootInfoKey     = "root_info"
 	logOtherAuditInfoKey    = "audit_info"
 	logOtherContentPartsKey = "content_parts"
+
+	// logOtherStopReasonKey is derived on read from the admin-only reject
+	// reason so every role can see that the upstream refused the answer.
+	logOtherStopReasonKey     = "stop_reason"
+	logOtherStopReasonRefusal = "refusal"
+	// claudeRefusalRejectReason is the reject reason relay/channel/claude
+	// writes when the Claude stop reason is refusal. The fragment includes the
+	// stored key so unrelated content that happens to contain the phrase does
+	// not look like a refusal.
+	claudeRefusalRejectReason   = "claude_stop_reason=refusal"
+	claudeRefusalRejectFragment = `"reject_reason":"` + claudeRefusalRejectReason + `"`
 )
 
 // legacySensitiveLogOtherKeys are historical top-level fields that must never
@@ -243,6 +254,12 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 	}
 
 	changed := false
+	// The reject reason is admin-only, but whether the upstream refused is
+	// useful to every role. The phrase is unique to this marker.
+	if _, exists := values[logOtherStopReasonKey]; !exists && strings.Contains(value, claudeRefusalRejectFragment) {
+		values[logOtherStopReasonKey] = []byte(`"` + logOtherStopReasonRefusal + `"`)
+		changed = true
+	}
 	if visibility == logOtherVisibilityUser {
 		for _, key := range []string{logOtherAdminInfoKey, logOtherRootInfoKey, logOtherAuditInfoKey} {
 			if _, exists := values[key]; exists {
@@ -257,7 +274,9 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 			}
 		}
 	} else {
-		changed = normalizeLegacyRejectReason(values)
+		if normalizeLegacyRejectReason(values) {
+			changed = true
+		}
 		if visibility == logOtherVisibilityAdmin {
 			if _, exists := values[logOtherRootInfoKey]; exists {
 				delete(values, logOtherRootInfoKey)

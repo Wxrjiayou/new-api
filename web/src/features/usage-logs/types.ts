@@ -286,6 +286,9 @@ export interface LogOtherData {
   cache_creation_tokens_5m?: number
   cache_creation_tokens_1h?: number
   cache_creation_tokens_12h?: number
+  // Set when the upstream refused the answer. Derived for every role, so it is
+  // never nested under admin_info.
+  stop_reason?: 'refusal' | string
   claude?: boolean
   model_ratio?: number
   completion_ratio?: number
