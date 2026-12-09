@@ -316,3 +316,32 @@ describe('task matrix marketplace display rows', () => {
     assert.match(doubledEntries.at(-1)?.formatted ?? '', /0[.,]2/)
   })
 })
+
+describe('nested Seedream pixel bands', () => {
+  const seedreamSchema: BillingUsageSchema = {
+    images_up_to_1_5k: { type: 'number', unit: 'count' },
+    images_above_1_5k: { type: 'number', unit: 'count' },
+    images_above_4_6k: { type: 'number', unit: 'count' },
+  }
+  const expression =
+    'tier("base", max(u("images_above_1_5k") - u("images_above_4_6k"), 0) * 0.035 + u("images_above_4_6k") * 0.079 + u("images_up_to_1_5k") * 0.02)'
+
+  test('lists the exclusive bands with their own unit prices', () => {
+    const tiers = getTaskPricingDisplayTiers(expression, seedreamSchema)
+    expect(tiers).toHaveLength(1)
+    expect(tiers[0].unitPrices).toEqual({
+      images_up_to_1_5k: 0.02,
+      images_above_1_5k: 0.035,
+      images_above_4_6k: 0.079,
+    })
+  })
+
+  test('keeps the single-row price table for a model priced only above 2.61M', () => {
+    const tiers = getTaskPricingDisplayTiers(
+      'tier("base", max(u("images_above_1_5k") - u("images_above_4_6k"), 0) * 0.035 + u("images_above_4_6k") * 0 + u("images_up_to_1_5k") * 0)',
+      seedreamSchema
+    )
+    expect(tiers).toHaveLength(1)
+    expect(tiers[0].unitPrices).toEqual({ images_above_1_5k: 0.035 })
+  })
+})

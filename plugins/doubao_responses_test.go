@@ -170,18 +170,21 @@ func TestDoubaoImageSubmission(t *testing.T) {
 		{"layer decomposition at 1K reserves the lower tier", "doubao-seedream-5-0-pro-260628",
 			map[string]any{"image": reference, "layer_decomposition": true, "size": "1k"},
 			"image_to_image", map[string]any{"size": "1K"}, facts(map[string]any{"images_up_to_1_5k": float64(17), "input_images": float64(1), "layer_decomposition": true})},
+		{"5.0 pro layer decomposition reserves the requested max_images", "doubao-seedream-5-0-pro-260628",
+			map[string]any{"image": reference, "layer_decomposition": true, "size": "1.5K", "layer_decomposition_options": map[string]any{"max_images": 5}},
+			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(5), "input_images": float64(1), "layer_decomposition": true})},
 		{"5.0 flash layer decomposition at 1.5K", "doubao-seedream-5-0-flash-260915",
 			map[string]any{"image": reference, "layer_decomposition": true, "size": "1.5K", "output_format": "png"},
 			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(17), "input_images": float64(1), "layer_decomposition": true})},
 		{"5.5 generates a transparent image from text", "doubao-seedream-5-5-261028",
 			map[string]any{"prompt": "a glass cat", "background": "transparent", "size": "1K"},
-			"text_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(1)})},
+			"text_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(1), "images_above_4_6k": float64(0)})},
 		{"5.5 layer decomposition reserves the default max_images", "doubao-seedream-5-5-261028",
 			map[string]any{"image": reference, "layer_decomposition": true},
-			"image_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(30), "input_images": float64(1), "layer_decomposition": true})},
+			"image_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(30), "images_above_4_6k": float64(0), "input_images": float64(1), "layer_decomposition": true})},
 		{"5.5 layer decomposition reserves the requested max_images", "doubao-seedream-5-5-261028",
 			map[string]any{"image": reference, "layer_decomposition": true, "size": "1K", "layer_decomposition_options": map[string]any{"max_images": 100}},
-			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(100), "input_images": float64(1), "layer_decomposition": true})},
+			"image_to_image", nil, facts(map[string]any{"images_up_to_1_5k": float64(100), "images_above_4_6k": float64(0), "input_images": float64(1), "layer_decomposition": true})},
 		{"endpoint ids use the permissive profile", "ep-20260918-seedream",
 			map[string]any{"prompt": "a cat", "size": "4K", "sequential_image_generation": "auto"},
 			"text_to_image", nil, facts(map[string]any{"images_above_1_5k": float64(15)})},
@@ -247,9 +250,10 @@ func TestDoubaoImageSubmission(t *testing.T) {
 	// decomposition only where it is supported.
 	t.Run("image models serve Responses and OpenAI Images host protocols", func(t *testing.T) {
 		layered := []string{"images_up_to_1_5k", "images_above_1_5k", "input_images", "layer_decomposition"}
+		threeTier := []string{"images_up_to_1_5k", "images_above_1_5k", "images_above_4_6k", "input_images", "layer_decomposition"}
 		oneTier := []string{"images_above_1_5k", "input_images"}
 		for name, usageKeys := range map[string][]string{
-			"doubao-seedream-5-5-261028":       layered,
+			"doubao-seedream-5-5-261028":       threeTier,
 			"doubao-seedream-5-0-pro-260628":   layered,
 			"doubao-seedream-5-0-flash-260915": layered,
 			"doubao-seedream-5-0-lite-260128":  oneTier,
@@ -289,12 +293,13 @@ func TestDoubaoImageSubmission(t *testing.T) {
 func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 	_, plugin := newDoubaoPlugin(t)
 	const (
-		pro10  = "doubao-seedance-1-0-pro-250528"
-		pro15  = "doubao-seedance-1-5-pro-251215"
-		v20    = "doubao-seedance-2-0-260128"
-		fast20 = "doubao-seedance-2-0-fast-260128"
-		mini20 = "doubao-seedance-2-0-mini-260615"
-		v25    = "doubao-seedance-2-5-260628"
+		pro10   = "doubao-seedance-1-0-pro-250528"
+		pro15   = "doubao-seedance-1-5-pro-251215"
+		v20     = "doubao-seedance-2-0-260128"
+		fast20  = "doubao-seedance-2-0-fast-260128"
+		mini20  = "doubao-seedance-2-0-mini-260615"
+		v25     = "doubao-seedance-2-5-260628"
+		flash25 = "doubao-seedance-2-5-flash-261115"
 	)
 	families := []struct {
 		models      []string
@@ -304,8 +309,8 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		{[]string{pro10, "doubao-seedance-1-0-lite-t2v", "doubao-seedance-1-0-lite-i2v"}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens"}},
 		{[]string{pro15}, []string{"480p", "720p", "1080p"}, []string{"generate_audio", "resolution", "tokens"}},
 		{[]string{v20}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
-		{[]string{fast20, mini20}, []string{"480p", "720p"}, []string{"resolution", "tokens", "video_input"}},
-		{[]string{v25}, []string{"480p", "720p", "1080p"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{fast20, mini20, flash25}, []string{"480p", "720p"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{v25}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
 	}
 	profiled := make([]string, 0, len(plugin.Meta.Models))
 	for _, family := range families {
@@ -363,7 +368,11 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		{"mini rejects 1080p", mini20, map[string]any{"metadata": map[string]any{"resolution": "1080p"}}, nil, mini20 + " resolution must be one of 480p, 720p"},
 		{"mini rejects a 1080p size", mini20, map[string]any{"size": "1920x1080"}, nil, mini20 + " resolution must be one of 480p, 720p"},
 		{"fast rejects 4k", fast20, map[string]any{"metadata": map[string]any{"resolution": "4k"}}, nil, fast20 + " resolution must be one of 480p, 720p"},
-		{"2.5 rejects 4k", v25, map[string]any{"metadata": map[string]any{"resolution": "4K"}}, nil, v25 + " resolution must be one of 480p, 720p, 1080p"},
+		{"2.5 offers 4k", v25, map[string]any{"metadata": map[string]any{"resolution": "4K"}},
+			map[string]any{"tokens": float64(972000), "resolution": "4k", "video_input": "none"}, ""},
+		{"2.5-flash offers 720p", flash25, map[string]any{"metadata": map[string]any{"resolution": "720p"}},
+			map[string]any{"tokens": float64(108000), "resolution": "720p", "video_input": "none"}, ""},
+		{"2.5-flash rejects 1080p", flash25, map[string]any{"metadata": map[string]any{"resolution": "1080p"}}, nil, flash25 + " resolution must be one of 480p, 720p"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := map[string]any{"model": tc.model, "prompt": "a cat", "seconds": float64(5)}
@@ -471,7 +480,7 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 			want       map[string]any
 		}{
 			{mini20, "1080p", map[string]any{"tokens": float64(90000)}},
-			{v25, "4k", map[string]any{"tokens": float64(90000)}},
+			{v25, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 			{v20, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 		} {
 			queryContext := map[string]any{"model": tc.model, "upstreamModel": tc.model, "action": "text_to_video"}
@@ -528,6 +537,7 @@ func TestDoubaoImageValidation(t *testing.T) {
 		{"background is a string enum", pro, map[string]any{"prompt": "a cat", "image": reference, "background": true}, "background must be opaque or transparent"},
 		{"background auto needs native transparency", pro, map[string]any{"prompt": "a cat", "background": "auto"}, "background must be opaque or transparent"},
 		{"5.5 layer max_images is bounded", "doubao-seedream-5-5-261028", map[string]any{"image": reference, "layer_decomposition": true, "layer_decomposition_options": map[string]any{"max_images": 101}}, "max_images must be an integer between 2 and 100"},
+		{"5.0 pro layer max_images keeps the documented 17-image ceiling", pro, map[string]any{"image": reference, "layer_decomposition": true, "layer_decomposition_options": map[string]any{"max_images": 18}}, "max_images must be an integer between 2 and 17"},
 		{"transparent background needs exactly one input image", pro, map[string]any{"prompt": "a cat", "background": "transparent"}, "requires exactly one input image"},
 		{"transparent background rejects jpeg output", pro, map[string]any{"prompt": "a cat", "image": reference, "background": "transparent", "output_format": "jpeg"}, "cannot be combined with output_format jpeg"},
 		{"tools must be objects with a type", lite, map[string]any{"prompt": "a cat", "tools": []any{map[string]any{}}}, "tools must be an array of objects with a string type"},
@@ -597,6 +607,7 @@ func TestDoubaoImageCapabilitiesAreArksToCheck(t *testing.T) {
 func TestDoubaoImageResults(t *testing.T) {
 	_, plugin := newDoubaoPlugin(t)
 	const lite, pro = "doubao-seedream-5-0-lite-260128", "doubao-seedream-5-0-pro-260628"
+	const fiveFive = "doubao-seedream-5-5-261028"
 	first, second := "https://ark-content.example/1.jpeg?sig=secret", "https://ark-content.example/2.jpeg?sig=secret"
 	// 5.0 lite group of two plus one failed member; Ark echoes the canonical model name.
 	groupBody := map[string]any{
@@ -715,6 +726,28 @@ func TestDoubaoImageResults(t *testing.T) {
 		request := map[string]any{"model": pro, "prompt": "a cat", "image": []any{"https://cdn.example/a.png", "https://cdn.example/b.png", "https://cdn.example/c.png"}, "size": "1K"}
 		immediate := parseResponse(t, pro, request, referenceBody)
 		assert.Equal(t, map[string]any{"images_up_to_1_5k": float64(1), "images_above_1_5k": float64(0), "input_images": float64(2)}, immediate.UsageFacts)
+	})
+
+	t.Run("5.5 prices a third tier above 4.63M pixels", func(t *testing.T) {
+		payload := map[string]any{
+			"model": fiveFive,
+			"data": []any{
+				map[string]any{"url": first, "size": "3840x2160"},  // 8.29M, highest rate
+				map[string]any{"url": second, "size": "2048x2048"}, // 4.19M, middle rate
+				map[string]any{"url": first, "size": "1024x1024"},  // 1.05M, lowest rate
+			},
+			"usage": map[string]any{"generated_images": 3, "input_images": 1},
+		}
+		value, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete",
+			map[string]any{"upstreamModel": fiveFive, "model": fiveFive, "action": "text_to_image"},
+			map[string]any{"status": "SUCCESS"}, payload)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{
+			"images_up_to_1_5k": float64(1),
+			"images_above_1_5k": float64(2),
+			"images_above_4_6k": float64(1),
+			"input_images":      float64(1),
+		}, alibabaObject(t, value), "images_above_4_6k is a subset of images_above_1_5k")
 	})
 
 	t.Run("invalid completion counts retain the reservation", func(t *testing.T) {

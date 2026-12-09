@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -317,6 +318,24 @@ func encodeVarint(v uint64) []byte {
 	buf := make([]byte, binary.MaxVarintLen64)
 	n := binary.PutUvarint(buf, v)
 	return buf[:n]
+}
+
+// stripClaudeUpstreamReqID removes the upstream request id that
+// Anthropic-compatible upstreams inject into the response body. It is not part of
+// the official Messages schema, so exposing it leaks upstream routing details.
+func stripClaudeUpstreamReqID(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`"req_id"`)) {
+		return data
+	}
+	return deleteBytes(data, "req_id")
+}
+
+func stripClaudeStreamUpstreamReqID(data string) string {
+	if !strings.Contains(data, `"req_id"`) {
+		return data
+	}
+	data = deleteStr(data, "req_id")
+	return deleteStr(data, "message.req_id")
 }
 
 // normalizeClaudeBody normalizes a non-streaming Claude response body to match

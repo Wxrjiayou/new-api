@@ -25,6 +25,7 @@ import {
   parseTaskTiersFromExpr,
   splitBillingExprAndRequestRules,
 } from './billing-expr'
+import { taskCountSubsetField } from './billing-expression/display'
 import { evaluateBillingExpression } from './billing-expression/runtime'
 
 export const TASK_TOKEN_PRICE_SCALE = 1_000_000
@@ -258,8 +259,15 @@ export function evaluateTaskVisualConfig(
     if (!Number.isFinite(unitPrice) || unitPrice < 0) return null
     if (unitPrice === 0) continue
 
-    const quantity = Number(sample[field])
+    let quantity = Number(sample[field])
     if (!Number.isFinite(quantity) || quantity < 0) return null
+    // A nested band is priced on its exclusive count, as in the stored expression.
+    const subset = schema ? taskCountSubsetField(field) : undefined
+    if (subset) {
+      const subsetQuantity = Number(sample[subset])
+      if (!Number.isFinite(subsetQuantity) || subsetQuantity < 0) return null
+      quantity = Math.max(quantity - subsetQuantity, 0)
+    }
     const amount =
       schema?.[field]?.unit === 'token'
         ? (quantity * unitPrice) / TASK_TOKEN_PRICE_SCALE
@@ -268,15 +276,17 @@ export function evaluateTaskVisualConfig(
     parts.push({ kind: 'usage', field, amount, quantity, unitPrice })
   }
 
-  // Keep visual row selection and itemization, but share expression arithmetic
-  // and unit semantics with raw simulation. Zero-price fields remain optional.
-  const terms = [String(constant)]
-  const normalizedUsage = { ...sample }
-  for (const part of parts) {
-    if (part.kind !== 'usage' || !part.field) continue
-    normalizedUsage[part.field] = part.quantity ?? 0
-    const scale = schema?.[part.field]?.unit === 'token' ? ' / 1000000' : ''
-    terms.push(`u(${JSON.stringify(part.field)}) * ${part.unitPrice}${scale}`)
+  // Keep visual row selection and itemization, but share the stored
+  // expression's terms so the preview cannot diverge from it.
+  const numberFields: [string, BillingUsageFieldSchema][] = schema
+    ? getTaskNumberFields(schema)
+    : Object.keys(matchedTier.unitPrices)
+        .sort()
+        .map((field): [string, BillingUsageFieldSchema] => [field, { type: 'number' }])
+  const terms = taskTierTerms(matchedTier, numberFields, schema ?? {})
+  const normalizedUsage: Record<string, number | string> = { ...sample }
+  for (const [field] of numberFields) {
+    if (normalizedUsage[field] === undefined) normalizedUsage[field] = 0
   }
   const result = evaluateBillingExpression(
     `tier(${JSON.stringify(matchedTier.label)}, ${terms.join(' + ')})`,
@@ -340,30 +350,40 @@ export function normalizeTaskVisualConfig(
   }
 }
 
-function generateTaskTierBody(
+function taskTierTerms(
   tier: TaskVisualTier,
-  numberFields: [string, BillingUsageFieldSchema][]
-): string {
+  numberFields: [string, BillingUsageFieldSchema][],
+  schema: BillingUsageSchema
+): string[] {
   const parts: string[] = []
   if (tier.constant > 0) parts.push(String(tier.constant))
   for (const [field, definition] of numberFields) {
     const price = tier.unitPrices[field] ?? 0
-    if (definition.unit === 'token') {
+    const scale =
+      definition.unit === 'token' ? ` / ${TASK_TOKEN_PRICE_SCALE}` : ''
+    // A band reported as a subset of the band below it is priced exclusively,
+    // so the same image is not charged the lower and the higher rate. The
+    // clamp keeps save-time smoke vectors (a subset larger than its superset)
+    // non-negative.
+    const subset = taskCountSubsetField(field)
+    if (subset && schema[subset]) {
       parts.push(
-        `u(${JSON.stringify(field)}) * ${price} / ${TASK_TOKEN_PRICE_SCALE}`
+        `max(u(${JSON.stringify(field)}) - u(${JSON.stringify(subset)}), 0) * ${price}${scale}`
       )
       continue
     }
-    parts.push(`u(${JSON.stringify(field)}) * ${price}`)
+    parts.push(`u(${JSON.stringify(field)}) * ${price}${scale}`)
   }
-  return parts.join(' + ')
+  return parts
 }
 
 function generateTaskTierCall(
   tier: TaskVisualTier,
-  numberFields: [string, BillingUsageFieldSchema][]
+  numberFields: [string, BillingUsageFieldSchema][],
+  schema: BillingUsageSchema
 ): string {
-  return `tier(${JSON.stringify(tier.label)}, ${generateTaskTierBody(tier, numberFields)})`
+  const terms = taskTierTerms(tier, numberFields, schema).join(' + ')
+  return `tier(${JSON.stringify(tier.label)}, ${terms})`
 }
 
 function generateTaskCondition(conditions: TaskVisualCondition[]): string {
@@ -383,13 +403,13 @@ export function generateTaskExprFromConfig(
   if (numberFields.length === 0) return ''
   const normalized = normalizeTaskVisualConfig(config, schema)
   if (normalized.tiers.length === 1) {
-    return generateTaskTierCall(normalized.tiers[0], numberFields)
+    return generateTaskTierCall(normalized.tiers[0], numberFields, schema)
   }
 
   const parts: string[] = []
   for (let index = 0; index < normalized.tiers.length; index += 1) {
     const tier = normalized.tiers[index]
-    const call = generateTaskTierCall(tier, numberFields)
+    const call = generateTaskTierCall(tier, numberFields, schema)
     if (index === normalized.tiers.length - 1) {
       parts.push(call)
       continue

@@ -56,6 +56,28 @@ func TestSmokeTestTaskExprValidatesDeclaredUsageVectors(t *testing.T) {
 			expression: `u("mode") == "pro" ? tier("pro", u("seconds") * 0.8) : tier("std", u("seconds") * 0.4)`,
 		},
 		{
+			// The visual editor's Seedream three-band shape: the highest pixel band
+			// is a subset of the band below it, so it is charged exclusively.
+			name: "exclusive nested count band",
+			schema: map[string]jsplugin.UsageFieldSchema{
+				"images_up_to_1_5k": {Type: "number", Unit: "count"},
+				"images_above_1_5k": {Type: "number", Unit: "count"},
+				"images_above_4_6k": {Type: "number", Unit: "count"},
+			},
+			expression: `tier("base", max(u("images_above_1_5k") - u("images_above_4_6k"), 0) * 0.035 + u("images_above_4_6k") * 0.079 + u("images_up_to_1_5k") * 0.02)`,
+		},
+		{
+			// An unpriced top band still has to save: smoke vectors include a subset
+			// count larger than its superset, which the clamp keeps non-negative.
+			name: "exclusive nested band with an unpriced top band",
+			schema: map[string]jsplugin.UsageFieldSchema{
+				"images_up_to_1_5k": {Type: "number", Unit: "count"},
+				"images_above_1_5k": {Type: "number", Unit: "count"},
+				"images_above_4_6k": {Type: "number", Unit: "count"},
+			},
+			expression: `tier("base", max(u("images_above_1_5k") - u("images_above_4_6k"), 0) * 0.035 + u("images_above_4_6k") * 0 + u("images_up_to_1_5k") * 0.02)`,
+		},
+		{
 			name:          "undeclared literal key",
 			schema:        videoSchema,
 			expression:    `tier("base", u("clips") * 0.1)`,

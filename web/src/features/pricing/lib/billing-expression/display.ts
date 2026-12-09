@@ -381,6 +381,7 @@ function taskTier(
   let constant = 0
   let hasConstant = false
   const unitPrices: Record<string, number> = {}
+  const explicitFields = new Set<string>()
   for (let term of flattenBinary(node.args[1], '+')) {
     const literal = nonnegativePriceLiteral(term)
     if (literal !== null) {
@@ -395,6 +396,19 @@ function taskTier(
         return null
       }
       term = term.left
+    }
+    const band = taskSubsetBandTerm(term)
+    if (band) {
+      const supersetDefinition = schema[band.superset]
+      const subsetDefinition = schema[band.subset]
+      if (!supersetDefinition || !subsetDefinition) return null
+      if (Object.hasOwn(unitPrices, band.superset)) return null
+      if ((supersetDefinition.unit === 'token') !== scaled) return null
+      if ((subsetDefinition.unit === 'token') !== scaled) return null
+      explicitFields.add(band.superset)
+      unitPrices[band.superset] = band.price
+      if (!Object.hasOwn(unitPrices, band.subset)) unitPrices[band.subset] = 0
+      continue
     }
     if (
       term.kind !== 'binary' ||
@@ -414,15 +428,71 @@ function taskTier(
     if (
       definition.type !== 'number' ||
       !definition.unit ||
-      Object.hasOwn(unitPrices, field)
+      explicitFields.has(field)
     ) {
       return null
     }
     if ((definition.unit === 'token') !== scaled) return null
+    explicitFields.add(field)
     unitPrices[field] = nonnegativePriceLiteral(term.right) ?? 0
   }
   if (Object.keys(unitPrices).length === 0) return null
   return { label: node.args[0].value, conditions, constant, unitPrices }
+}
+
+/**
+ * Seedream prices the highest output pixel band as a subset of the band below
+ * it, so a stored two-tier expression keeps its charge. The visual editor shows
+ * the exclusive middle band and writes it as
+ * `(u("images_above_1_5k") - u("images_above_4_6k")) * price`, which must read
+ * back as the same two unit prices.
+ */
+export const TASK_COUNT_SUBSET_FIELDS: Record<string, string> = {
+  images_above_4_6k: 'images_above_1_5k',
+}
+
+/** The count a superset field must subtract before pricing the exclusive band. */
+export function taskCountSubsetField(superset: string): string | undefined {
+  return Object.keys(TASK_COUNT_SUBSET_FIELDS).find(
+    (subset) => TASK_COUNT_SUBSET_FIELDS[subset] === superset
+  )
+}
+
+function usageCallField(node: ExpressionNode): string | null {
+  if (
+    node.kind !== 'call' ||
+    node.name !== 'u' ||
+    node.args[0].kind !== 'literal' ||
+    typeof node.args[0].value !== 'string'
+  ) {
+    return null
+  }
+  return node.args[0].value
+}
+
+/** Reads `max(u(superset) - u(subset), 0) * price`, the exclusive band product. */
+function taskSubsetBandTerm(
+  term: ExpressionNode
+): { superset: string; subset: string; price: number } | null {
+  if (term.kind !== 'binary' || term.operator !== '*') return null
+  const price = nonnegativePriceLiteral(term.right)
+  if (price === null) return null
+  let product = term.left
+  if (
+    product.kind === 'call' &&
+    product.name === 'max' &&
+    product.args.length === 2 &&
+    product.args[1].kind === 'literal' &&
+    product.args[1].value === 0
+  ) {
+    product = product.args[0]
+  }
+  if (product.kind !== 'binary' || product.operator !== '-') return null
+  const superset = usageCallField(product.left)
+  const subset = usageCallField(product.right)
+  if (!superset || !subset) return null
+  if (TASK_COUNT_SUBSET_FIELDS[subset] !== superset) return null
+  return { superset, subset, price }
 }
 
 /** Keep task summaries limited to schema-backed enum tiers and canonical scaled units.

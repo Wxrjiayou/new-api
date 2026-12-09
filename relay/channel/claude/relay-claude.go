@@ -124,6 +124,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if shouldNormalizeBody(info) {
 			data = normalizeClaudeStreamEvent(data, claudeResponse.Type)
 		}
+		data = stripClaudeStreamUpstreamReqID(data)
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
@@ -490,6 +491,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		} else {
 			responseData = data
 		}
+		responseData = stripClaudeUpstreamReqID(responseData)
 	case types.RelayFormatGemini:
 		{
 			convertResult, convertErr := service.ConvertResponse(c, info, types.RelayFormatGemini, &claudeResponse)

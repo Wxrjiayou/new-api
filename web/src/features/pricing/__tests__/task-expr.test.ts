@@ -390,6 +390,86 @@ describe('task visual pricing preview', () => {
     )
   })
 
+  test('prices the highest Seedream pixel band exclusively', () => {
+    const seedreamSchema: BillingUsageSchema = {
+      images_up_to_1_5k: { type: 'number', unit: 'count' },
+      images_above_1_5k: { type: 'number', unit: 'count' },
+      images_above_4_6k: { type: 'number', unit: 'count' },
+    }
+    const config: TaskVisualConfig = {
+      tiers: [
+        {
+          label: 'base',
+          conditions: [],
+          constant: 0,
+          unitPrices: {
+            images_up_to_1_5k: 0.02,
+            images_above_1_5k: 0.035,
+            images_above_4_6k: 0.079,
+          },
+        },
+      ],
+    }
+
+    const expression = generateTaskExprFromConfig(config, seedreamSchema)
+    assert.match(
+      expression,
+      /max\(u\("images_above_1_5k"\) - u\("images_above_4_6k"\), 0\) \* 0\.035/
+    )
+
+    const parsed = tryParseTaskVisualConfig(expression, seedreamSchema)
+    assert.ok(parsed)
+    assert.deepEqual(parsed.tiers[0].unitPrices, {
+      images_up_to_1_5k: 0.02,
+      images_above_1_5k: 0.035,
+      images_above_4_6k: 0.079,
+    })
+    assert.equal(generateTaskExprFromConfig(parsed, seedreamSchema), expression)
+
+    // An image above 4.63M pays the highest band only, and the exclusive
+    // 2.61M-4.63M band pays the middle price.
+    const highest = evaluateTaskVisualConfig(
+      config,
+      { images_up_to_1_5k: 0, images_above_1_5k: 1, images_above_4_6k: 1 },
+      seedreamSchema
+    )
+    assert.ok(highest)
+    assert.equal(highest.total, 0.079)
+
+    const middle = evaluateTaskVisualConfig(
+      config,
+      { images_up_to_1_5k: 0, images_above_1_5k: 1, images_above_4_6k: 0 },
+      seedreamSchema
+    )
+    assert.ok(middle)
+    assert.equal(middle.total, 0.035)
+  })
+
+  test('keeps a two-band schema additive when no nested band is declared', () => {
+    const twoBandSchema: BillingUsageSchema = {
+      images_up_to_1_5k: { type: 'number', unit: 'count' },
+      images_above_1_5k: { type: 'number', unit: 'count' },
+    }
+    const expression = generateTaskExprFromConfig(
+      {
+        tiers: [
+          {
+            label: 'base',
+            conditions: [],
+            constant: 0,
+            unitPrices: { images_up_to_1_5k: 0.02, images_above_1_5k: 0.035 },
+          },
+        ],
+      },
+      twoBandSchema
+    )
+    assert.doesNotMatch(expression, /-/)
+    assert.equal(
+      expression,
+      'tier("base", u("images_above_1_5k") * 0.035 + u("images_up_to_1_5k") * 0.02)'
+    )
+  })
+
   test('returns no usage example prices for a raw unparseable expression', () => {
     assert.deepEqual(
       evaluateTaskUsageExamples(

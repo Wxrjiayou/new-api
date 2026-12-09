@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func commonPointer[T any](value T) *T {
@@ -502,6 +503,56 @@ func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 		transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}}`
 	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
 	assert.Contains(t, w.Body.String(), "data: "+event+"\n")
+}
+
+func TestClaudeResponseStripsUpstreamReqID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatClaude,
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"},
+	}
+	normalizedInfo := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatClaude,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "claude-opus-5-5",
+			ChannelSetting:    dto.ChannelSettings{NormalizeClaudeBody: true},
+		},
+	}
+
+	body := `{"id":"msg_01U1","type":"message","role":"assistant","model":"claude-opus-5-5","req_id":"req-1796765299137076840",` +
+		`"content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":13,"output_tokens":4}}`
+	for name, relayInfo := range map[string]*relaycommon.RelayInfo{"passthrough": info, "normalized": normalizedInfo} {
+		t.Run("non-stream/"+name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			require.Nil(t, HandleClaudeResponseData(c, relayInfo, &ClaudeResponseInfo{Usage: &dto.Usage{}}, nil, []byte(body)))
+			assert.False(t, gjson.Get(w.Body.String(), "req_id").Exists(), "req_id removed")
+			assert.Equal(t, "msg_01U1", gjson.Get(w.Body.String(), "id").String(), "other fields preserved")
+			assert.Equal(t, "OK", gjson.Get(w.Body.String(), "content.0.text").String())
+		})
+	}
+
+	t.Run("non-stream/no-req-id-keeps-body-verbatim", func(t *testing.T) {
+		for _, clean := range []string{
+			`{"id":"msg_01U1","type":"message","content":[{"type":"text","text":"a req_id in text stays"}],"usage":{"input_tokens":13,"output_tokens":4}}`,
+			`{"id":"msg_01U1","type":"message","content":[{"type":"text","text":"\"req_id\""}],"usage":{"input_tokens":13,"output_tokens":4}}`,
+		} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			require.Nil(t, HandleClaudeResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, nil, []byte(clean)))
+			assert.Equal(t, clean, w.Body.String())
+		}
+	})
+
+	streamStart := `{"type":"message_start","message":{"id":"msg_01U1","type":"message","model":"claude-opus-5-5","req_id":"req-1796765299137076840","content":[],"usage":{"input_tokens":13,"output_tokens":1}}}`
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, streamStart))
+	assert.NotContains(t, w.Body.String(), "req_id")
+	assert.Contains(t, w.Body.String(), `"id":"msg_01U1"`)
 }
 
 func TestClaudeStreamHandlerMidStreamError(t *testing.T) {

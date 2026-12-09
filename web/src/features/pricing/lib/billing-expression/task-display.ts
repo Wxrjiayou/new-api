@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { BillingUsageSchema } from '../../types'
-import type { TaskTier } from './display'
+import { TASK_COUNT_SUBSET_FIELDS, type TaskTier } from './display'
 import { compileBillingExpression } from './parser'
 import { TIME_FUNCTIONS, visitExpression, type ExpressionNode } from './types'
 
@@ -135,6 +135,44 @@ function taskPriceBranches(
       return null
     }
     return [{ constant: 0, prices: { [field]: 1 }, times: new Map() }]
+  }
+  // A clamped exclusive band, `max(u(superset) - u(subset), 0)`, is priced on
+  // the superset count: the subtraction only changes evaluation, not the
+  // per-band unit price this table shows.
+  if (
+    node.kind === 'call' &&
+    node.name === 'max' &&
+    node.args.length === 2 &&
+    node.args[1].kind === 'literal' &&
+    node.args[1].value === 0 &&
+    node.args[0].kind === 'binary' &&
+    node.args[0].operator === '-'
+  ) {
+    const left = node.args[0].left
+    const right = node.args[0].right
+    const superset =
+      left.kind === 'call' &&
+      left.name === 'u' &&
+      left.args[0].kind === 'literal' &&
+      typeof left.args[0].value === 'string'
+        ? left.args[0].value
+        : null
+    const subset =
+      right.kind === 'call' &&
+      right.name === 'u' &&
+      right.args[0].kind === 'literal' &&
+      typeof right.args[0].value === 'string'
+        ? right.args[0].value
+        : null
+    if (superset === null || subset === null) return null
+    if (TASK_COUNT_SUBSET_FIELDS[subset] !== superset) return null
+    if (
+      context.schema[superset]?.type !== 'number' ||
+      !context.schema[superset].unit
+    ) {
+      return null
+    }
+    return [{ constant: 0, prices: { [superset]: 1 }, times: new Map() }]
   }
   if (
     node.kind === 'call' &&
