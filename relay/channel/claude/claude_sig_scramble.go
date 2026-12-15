@@ -161,9 +161,10 @@ func scrambleSignatureID(sig string) string {
 // request body back to their originals before the body goes upstream. It is a
 // no-op for channels that did not enable the setting.
 func RestoreSignatureIDs(info *relaycommon.RelayInfo, data []byte) []byte {
-	if !shouldScrambleSignatureID(info) {
-		return data
-	}
+	// Always attempt to restore signatures, since multi-turn conversations may
+	// include thinking blocks from previous responses that contain scrambled NONCE IDs
+	// needing conversion back to upstream UUIDs. The restore function has fast-path
+	// returns for data with no signatures, making this safe to call unconditionally.
 	return restoreClaudeSignatureIDs(data)
 }
 
