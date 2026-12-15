@@ -2995,6 +2995,8 @@
     "Normalize response to official Anthropic API format (remove Max subscription artifacts)": "Normalize response to official Anthropic API format (remove Max subscription artifacts)",
     "Remove non-official fields from response body (iterations, context_management, etc.)": "Remove non-official fields from response body (iterations, context_management, etc.)",
     "Replace upstream headers with official Anthropic API headers (request-id, org-id, rate-limit)": "Replace upstream headers with official Anthropic API headers (request-id, org-id, rate-limit)",
+    "Replaces the nonce in thinking signatures with a fresh random UUID on every response and restores it on the way back. Requires Redis. Does not affect newer signature formats that carry no nonce.": "Replaces the nonce in thinking signatures with a fresh random UUID on every response and restores it on the way back. Requires Redis. Does not affect newer signature formats that carry no nonce.",
+    "Scramble Claude thinking signature ID": "Scramble Claude thinking signature ID",
     "Force JSON object or schema-conforming output": "Force JSON object or schema-conforming output",
     "Force operation": "Force operation",
     "Force SMTP authentication using AUTH LOGIN method": "Force SMTP authentication using AUTH LOGIN method",

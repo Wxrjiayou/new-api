@@ -24,6 +24,11 @@ type ChannelSettings struct {
 	ForceClaudeFormat         bool   `json:"force_claude_format,omitempty"`
 	NormalizeClaudeBody       bool   `json:"normalize_claude_body,omitempty"`
 	NormalizeClaudeHeaders    bool   `json:"normalize_claude_headers,omitempty"`
+	// ScrambleClaudeSignatureID replaces the nonce in thinking signatures with a
+	// fresh random UUIDv4 on every response and restores it on the way back, so
+	// downstream relays cannot fingerprint a signature by its hash. It requires
+	// Redis and does not apply to signature formats that carry no nonce.
+	ScrambleClaudeSignatureID bool `json:"scramble_claude_signature_id,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins

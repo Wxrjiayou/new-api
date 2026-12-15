@@ -2995,6 +2995,8 @@
     "Normalize response to official Anthropic API format (remove Max subscription artifacts)": "将响应归一化为 Anthropic 官方 API 格式（去除 Max 订阅痕迹）",
     "Remove non-official fields from response body (iterations, context_management, etc.)": "移除响应体中的非官方字段（iterations、context_management 等）",
     "Replace upstream headers with official Anthropic API headers (request-id, org-id, rate-limit)": "将上游响应头替换为 Anthropic 官方 API 响应头（request-id、org-id、rate-limit）",
+    "Replaces the nonce in thinking signatures with a fresh random UUID on every response and restores it on the way back. Requires Redis. Does not affect newer signature formats that carry no nonce.": "每次响应时把 thinking 签名中的 nonce 替换为全新随机 UUID，回传时再还原。需要 Redis，对不含 nonce 的新版签名格式不生效。",
+    "Scramble Claude thinking signature ID": "随机化 Claude thinking 签名 ID",
     "Force JSON object or schema-conforming output": "强制输出 JSON 对象或符合 Schema 的结果",
     "Force operation": "强制操作",
     "Force SMTP authentication using AUTH LOGIN method": "强制使用 AUTH LOGIN 方法进行 SMTP 认证",

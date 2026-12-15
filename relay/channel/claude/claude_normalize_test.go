@@ -1,8 +1,12 @@
 package claude
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -289,4 +293,267 @@ func TestStripMaxSignatureFields(t *testing.T) {
 		sig := "AQIDBA=="
 		assert.Equal(t, sig, stripMaxSignatureFields(sig))
 	})
+}
+
+const (
+	testSigIDOriginal = "0f9a2c31-4b7e-4d18-9a3e-7c5b21f0d8aa"
+	testSigIDOther    = "3d1e5a77-9c24-4f60-b8d1-2e4a9076c5b3"
+)
+
+// buildThinkingSignature assembles a signature-shaped payload whose protobuf
+// field 11 holds the given UUID, with filler on both sides so offset handling
+// is exercised.
+func buildThinkingSignature(t *testing.T, id string) string {
+	t.Helper()
+	raw := []byte{0x0A, 0x10}
+	raw = append(raw, make([]byte, 16)...)
+	raw = append(raw, signatureIDFieldPrefix...)
+	raw = append(raw, id...)
+	raw = append(raw, 0x12, 0x20)
+	raw = append(raw, make([]byte, 32)...)
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+type sigIDStore struct {
+	values   map[string]string
+	saves    int
+	failSave bool
+}
+
+func installSigIDStore(t *testing.T) *sigIDStore {
+	t.Helper()
+	store := &sigIDStore{values: map[string]string{}}
+	prevSave, prevLoad := signatureIDSave, signatureIDLoad
+	signatureIDSave = func(key, value string, _ time.Duration) error {
+		if store.failSave {
+			return errors.New("redis unavailable")
+		}
+		store.values[key] = value
+		store.saves++
+		return nil
+	}
+	signatureIDLoad = func(keys []string) ([]string, error) {
+		out := make([]string, len(keys))
+		for i, key := range keys {
+			out[i] = store.values[key]
+		}
+		return out, nil
+	}
+	t.Cleanup(func() { signatureIDSave, signatureIDLoad = prevSave, prevLoad })
+	return store
+}
+
+func TestLocateSignatureID(t *testing.T) {
+	sig := buildThinkingSignature(t, testSigIDOriginal)
+	raw, err := base64.StdEncoding.DecodeString(sig)
+	require.NoError(t, err)
+
+	offset, value, ok := locateSignatureID(raw)
+
+	require.True(t, ok)
+	assert.Equal(t, testSigIDOriginal, value)
+	assert.Equal(t, 2+16+len(signatureIDFieldPrefix), offset)
+}
+
+func TestLocateSignatureID_Absent(t *testing.T) {
+	t.Run("no field 11", func(t *testing.T) {
+		_, _, ok := locateSignatureID([]byte{0x0A, 0x10, 0x08, 0x01})
+		assert.False(t, ok)
+	})
+
+	t.Run("field 11 with another length", func(t *testing.T) {
+		raw := append([]byte{0x5A, 0x10}, make([]byte, 16)...)
+		_, _, ok := locateSignatureID(raw)
+		assert.False(t, ok)
+	})
+
+	t.Run("field 11 without a UUIDv4 body", func(t *testing.T) {
+		raw := append([]byte{}, signatureIDFieldPrefix...)
+		raw = append(raw, []byte(strings.Repeat("z", signatureIDLength))...)
+		_, _, ok := locateSignatureID(raw)
+		assert.False(t, ok)
+	})
+}
+
+func TestIsSignatureIDText(t *testing.T) {
+	assert.True(t, isSignatureIDText([]byte(testSigIDOriginal)))
+	assert.True(t, isSignatureIDText([]byte(strings.ToUpper(testSigIDOriginal))), "uppercase hex should still locate")
+	assert.False(t, isSignatureIDText([]byte("0f9a2c31-4b7e-5d18-9a3e-7c5b21f0d8aa")), "version nibble must be 4")
+	assert.False(t, isSignatureIDText([]byte("0f9a2c31-4b7e-4d18-ca3e-7c5b21f0d8aa")), "variant nibble must be 8/9/a/b")
+	assert.False(t, isSignatureIDText([]byte("0f9a2c314-b7e-4d18-9a3e-7c5b21f0d8aa")), "hyphen in the wrong place")
+	assert.False(t, isSignatureIDText([]byte("short")))
+}
+
+func TestNewSignatureID(t *testing.T) {
+	seen := make(map[string]bool, 200)
+	for i := 0; i < 200; i++ {
+		id, ok := newSignatureID()
+		require.True(t, ok)
+		require.Len(t, id, signatureIDLength)
+		require.True(t, isSignatureIDText([]byte(id)), "not a v4 UUID: %s", id)
+		require.False(t, seen[id], "duplicate UUID: %s", id)
+		seen[id] = true
+	}
+}
+
+func TestOverwriteSignatureID(t *testing.T) {
+	raw, err := base64.StdEncoding.DecodeString(buildThinkingSignature(t, testSigIDOriginal))
+	require.NoError(t, err)
+	originalLen := len(raw)
+
+	offset, _, ok := locateSignatureID(raw)
+	require.True(t, ok)
+	overwriteSignatureID(raw, offset, testSigIDOther)
+
+	assert.Len(t, raw, originalLen, "length must not change")
+	assert.Equal(t, testSigIDOther, string(raw[offset:offset+signatureIDLength]))
+
+	_, value, ok := locateSignatureID(raw)
+	require.True(t, ok)
+	assert.Equal(t, testSigIDOther, value)
+}
+
+func TestOverwriteSignatureID_OutOfRange(t *testing.T) {
+	raw := []byte("0123456789")
+	overwriteSignatureID(raw, 8, testSigIDOriginal)
+	assert.Equal(t, "0123456789", string(raw))
+}
+
+func TestScrambleSignatureID_LeavesUnscramblableInputAlone(t *testing.T) {
+	installSigIDStore(t)
+
+	assert.Equal(t, "", scrambleSignatureID(""))
+	assert.Equal(t, "not-base64!!!", scrambleSignatureID("not-base64!!!"))
+	assert.Equal(t, "AQIDBA==", scrambleSignatureID("AQIDBA=="))
+
+	noField := base64.StdEncoding.EncodeToString([]byte{0x0A, 0x10, 0x00})
+	assert.Equal(t, noField, scrambleSignatureID(noField))
+}
+
+func TestScrambleSignatureID_SaveFailureKeepsOriginal(t *testing.T) {
+	store := installSigIDStore(t)
+	store.failSave = true
+	sig := buildThinkingSignature(t, testSigIDOriginal)
+
+	assert.Equal(t, sig, scrambleSignatureID(sig), "an unrestorable nonce must not be emitted")
+	assert.Equal(t, 0, store.saves)
+}
+
+func TestScrambleSignatureID_RoundTrip(t *testing.T) {
+	store := installSigIDStore(t)
+	sig := buildThinkingSignature(t, testSigIDOriginal)
+
+	scrambled := scrambleSignatureID(sig)
+	require.NotEqual(t, sig, scrambled)
+	assert.Len(t, scrambled, len(sig), "base64 length must not change")
+	assert.NotEqual(t, sha256.Sum256([]byte(sig)), sha256.Sum256([]byte(scrambled)), "downstream hash must change")
+
+	raw, err := base64.StdEncoding.DecodeString(scrambled)
+	require.NoError(t, err)
+	_, value, ok := locateSignatureID(raw)
+	require.True(t, ok)
+	assert.NotEqual(t, testSigIDOriginal, value)
+	assert.True(t, isSignatureIDText([]byte(value)))
+	assert.Equal(t, 1, store.saves)
+	assert.Equal(t, testSigIDOriginal, store.values[signatureIDKeyPrefix+value])
+
+	assert.NotEqual(t, scrambled, scrambleSignatureID(sig), "each issue must differ")
+}
+
+func TestScrambleAndRestore_NonStreamBody(t *testing.T) {
+	installSigIDStore(t)
+	sig := buildThinkingSignature(t, testSigIDOriginal)
+	response := `{"model":"claude-opus-4-6","content":[{"type":"thinking","thinking":"5","signature":"` + sig + `"},{"type":"text","text":"hi"}]}`
+
+	scrambled := scrambleClaudeBodySignatureIDs([]byte(response))
+	scrambledSig := gjson.GetBytes(scrambled, "content.0.signature").String()
+	require.NotEqual(t, sig, scrambledSig)
+	assert.Equal(t, "hi", gjson.GetBytes(scrambled, "content.1.text").String(), "other blocks untouched")
+	assert.Equal(t, "5", gjson.GetBytes(scrambled, "content.0.thinking").String())
+
+	request := `{"model":"claude-opus-4-6","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"5","signature":"` + scrambledSig + `"}]},{"role":"user","content":"next"}]}`
+	restored := restoreClaudeSignatureIDs([]byte(request))
+	assert.Equal(t, sig, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+	assert.Equal(t, "next", gjson.GetBytes(restored, "messages.1.content").String())
+}
+
+func TestScrambleAndRestore_StreamDelta(t *testing.T) {
+	installSigIDStore(t)
+	sig := buildThinkingSignature(t, testSigIDOriginal)
+	event := `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + sig + `"}}`
+
+	scrambled := scrambleClaudeStreamSignatureID(event)
+	scrambledSig := gjson.Get(scrambled, "delta.signature").String()
+	require.NotEqual(t, sig, scrambledSig)
+
+	textDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`
+	assert.Equal(t, textDelta, scrambleClaudeStreamSignatureID(textDelta), "non-signature deltas untouched")
+
+	request := `{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"` + scrambledSig + `"}]}]}`
+	restored := restoreClaudeSignatureIDs([]byte(request))
+	assert.Equal(t, sig, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+}
+
+func TestRestoreSignatureIDs_MultipleBlocks(t *testing.T) {
+	store := installSigIDStore(t)
+	originalFirst := buildThinkingSignature(t, testSigIDOriginal)
+	originalSecond := buildThinkingSignature(t, testSigIDOther)
+	first := scrambleSignatureID(originalFirst)
+	second := scrambleSignatureID(originalSecond)
+	require.Equal(t, 2, store.saves)
+
+	request := `{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"` + first + `"}]},` +
+		`{"role":"assistant","content":[{"type":"thinking","signature":"` + second + `"},{"type":"text","text":"x"}]}]}`
+
+	restored := restoreClaudeSignatureIDs([]byte(request))
+	assert.Equal(t, originalFirst, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+	assert.Equal(t, originalSecond, gjson.GetBytes(restored, "messages.1.content.0.signature").String())
+	assert.Equal(t, "x", gjson.GetBytes(restored, "messages.1.content.1.text").String())
+}
+
+func TestRestoreSignatureIDs_MappingMissPassesThrough(t *testing.T) {
+	installSigIDStore(t)
+	unknown := scrambleSignatureID(buildThinkingSignature(t, testSigIDOriginal))
+	signatureIDLoad = func(keys []string) ([]string, error) {
+		return make([]string, len(keys)), nil
+	}
+
+	request := `{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"` + unknown + `"}]}]}`
+	assert.Equal(t, request, string(restoreClaudeSignatureIDs([]byte(request))))
+}
+
+func TestRestoreSignatureIDs_LoadFailurePassesThrough(t *testing.T) {
+	installSigIDStore(t)
+	unknown := scrambleSignatureID(buildThinkingSignature(t, testSigIDOriginal))
+	signatureIDLoad = func(keys []string) ([]string, error) {
+		return nil, errors.New("redis unavailable")
+	}
+
+	request := `{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"` + unknown + `"}]}]}`
+	assert.Equal(t, request, string(restoreClaudeSignatureIDs([]byte(request))))
+}
+
+func TestRestoreSignatureIDs_MalformedInput(t *testing.T) {
+	installSigIDStore(t)
+
+	assert.Equal(t, "", string(restoreClaudeSignatureIDs(nil)))
+	assert.Equal(t, "not json", string(restoreClaudeSignatureIDs([]byte("not json"))))
+	assert.Equal(t, `{"messages":[]}`, string(restoreClaudeSignatureIDs([]byte(`{"messages":[]}`))))
+
+	stringContent := `{"messages":[{"role":"user","content":"hello"}]}`
+	assert.Equal(t, stringContent, string(restoreClaudeSignatureIDs([]byte(stringContent))))
+
+	badBase64 := `{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"!!!"}]}]}`
+	assert.Equal(t, badBase64, string(restoreClaudeSignatureIDs([]byte(badBase64))))
+}
+
+func TestShouldScrambleSignatureID_DisabledByDefault(t *testing.T) {
+	assert.False(t, shouldScrambleSignatureID(nil))
+	assert.False(t, shouldScrambleSignatureID(&relaycommon.RelayInfo{}))
+
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+	assert.False(t, shouldScrambleSignatureID(info), "setting is off by default")
+
+	info.ChannelSetting.ScrambleClaudeSignatureID = true
+	assert.True(t, shouldScrambleSignatureID(info))
 }

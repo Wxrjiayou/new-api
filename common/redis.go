@@ -78,6 +78,30 @@ func RedisGet(key string) (string, error) {
 	return val, err
 }
 
+// RedisMGet reads several keys in one round trip. A missing key yields an empty
+// string at its index. Like RedisGet and RedisSet, it does not check
+// RedisEnabled; callers on that path must check it first.
+func RedisMGet(keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if DebugEnabled {
+		SysLog(LogText("Redis MGET: %d keys", len(keys)))
+	}
+	ctx := context.Background()
+	values, err := RDB.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]string, len(values))
+	for i, value := range values {
+		if s, ok := value.(string); ok {
+			result[i] = s
+		}
+	}
+	return result, nil
+}
+
 //func RedisExpire(key string, expiration time.Duration) error {
 //	ctx := context.Background()
 //	return RDB.Expire(ctx, key, expiration).Err()

@@ -124,6 +124,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if shouldNormalizeBody(info) {
 			data = normalizeClaudeStreamEvent(data, claudeResponse.Type)
 		}
+		if shouldScrambleSignatureID(info) {
+			data = scrambleClaudeStreamSignatureID(data)
+		}
 		data = stripClaudeStreamUpstreamReqID(data)
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
@@ -490,6 +493,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			responseData = normalizeClaudeBody(data)
 		} else {
 			responseData = data
+		}
+		if shouldScrambleSignatureID(info) {
+			responseData = scrambleClaudeBodySignatureIDs(responseData)
 		}
 		responseData = stripClaudeUpstreamReqID(responseData)
 	case types.RelayFormatGemini:
