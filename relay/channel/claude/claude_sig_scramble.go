@@ -158,13 +158,15 @@ func scrambleSignatureID(sig string) string {
 }
 
 // RestoreSignatureIDs swaps scrambled thinking-signature nonces in a Claude
-// request body back to their originals before the body goes upstream. It is a
-// no-op for channels that did not enable the setting.
-func RestoreSignatureIDs(info *relaycommon.RelayInfo, data []byte) []byte {
-	// Always attempt to restore signatures, since multi-turn conversations may
-	// include thinking blocks from previous responses that contain scrambled NONCE IDs
-	// needing conversion back to upstream UUIDs. The restore function has fast-path
-	// returns for data with no signatures, making this safe to call unconditionally.
+// request body back to their originals. It is deliberately not gated on the
+// channel setting: a conversation may be replayed through a channel that did
+// not scramble it, and leaving the local UUID in place fails upstream
+// authentication. Without Redis no mappings exist, and the lookup would
+// dereference a nil client.
+func RestoreSignatureIDs(data []byte) []byte {
+	if !common.RedisEnabled {
+		return data
+	}
 	return restoreClaudeSignatureIDs(data)
 }
 

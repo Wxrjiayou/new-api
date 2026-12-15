@@ -8,12 +8,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestRestoreSignatureIDs_WithoutRedisPassesThrough(t *testing.T) {
+	prevEnabled, prevLoad := common.RedisEnabled, signatureIDLoad
+	common.RedisEnabled = false
+	signatureIDLoad = common.RedisMGet
+	t.Cleanup(func() {
+		common.RedisEnabled = prevEnabled
+		signatureIDLoad = prevLoad
+	})
+
+	// Field 11 is present, so restore would look up a mapping. Without Redis the
+	// lookup must short-circuit rather than dereference the nil client.
+	sig := buildThinkingSignature(t, testSigIDOriginal)
+	request := []byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"` + sig + `"}]}]}`)
+
+	require.NotPanics(t, func() {
+		assert.Equal(t, string(request), string(RestoreSignatureIDs(&relaycommon.RelayInfo{}, request)))
+	})
+}
 
 func TestNormalizeClaudeBody_Full(t *testing.T) {
 	input := `{"model":"claude-sonnet-4-6","id":"msg_abc","type":"message","role":"assistant","content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":8,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":16,"service_tier":"standard","inference_geo":"not_available","iterations":[{"input_tokens":8,"output_tokens":16}]},"input_transformations":[],"diagnostics":null,"context_management":{"applied_edits":[]}}`
