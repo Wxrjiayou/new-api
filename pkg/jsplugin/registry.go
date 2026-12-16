@@ -1746,6 +1746,9 @@ func normalizeV1Meta(meta *Meta) error {
 	}
 	routeKeys := make(map[string]struct{}, len(meta.Routes))
 	for index := range meta.Routes {
+		if meta.Routes[index].Type == RouteTypeAsset && meta.Key != "doubao" {
+			return fmt.Errorf("asset routes are only supported by doubao")
+		}
 		if err := validateRoute(&meta.Routes[index]); err != nil {
 			return err
 		}

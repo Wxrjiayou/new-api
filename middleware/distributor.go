@@ -31,6 +31,37 @@ type ModelRequest struct {
 	Group string `json:"group,omitempty"`
 }
 
+// DistributeDoubaoAsset uses the authenticated group even when the operation
+// has no model, as with listing a library or deleting an asset.
+func DistributeDoubaoAsset(c *gin.Context) {
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	groups := []string{group}
+	if group == "auto" {
+		groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+	}
+	c.Set("expected_task_plugin_key", "doubao")
+	constraints := service.GetChannelConstraints(c)
+	constraints.AddFilter(taskdto.ChannelFilter{
+		Kind:                   taskdto.FilterTaskPluginIdentity,
+		TaskPluginKey:          "doubao",
+		TaskPluginChannelTypes: []int{constant.ChannelTypeDoubaoVideo, constant.ChannelTypeVolcEngine},
+	})
+	selected, selectedGroup, err := model.SelectAssetChannel(groups, constraints)
+	if err != nil || selected == nil {
+		abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "No available Doubao asset channel")
+		return
+	}
+	if group == "auto" {
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, selectedGroup)
+	}
+	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
+	if err := SetupContextForSelectedChannel(c, selected, ""); err != nil {
+		abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "No available Doubao asset channel")
+		return
+	}
+	c.Next()
+}
+
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var channel *model.Channel
