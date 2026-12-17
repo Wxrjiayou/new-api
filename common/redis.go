@@ -78,6 +78,30 @@ func RedisGet(key string) (string, error) {
 	return val, err
 }
 
+// RedisMGet returns the values for the given keys in input order. Missing
+// keys come back as empty strings. Like the rest of the family it assumes a
+// live RDB; callers must gate on RedisEnabled themselves.
+func RedisMGet(keys []string) ([]string, error) {
+	values := make([]string, len(keys))
+	if len(keys) == 0 {
+		return values, nil
+	}
+	ctx := context.Background()
+	result, err := RDB.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, value := range result {
+		if i >= len(values) {
+			break
+		}
+		if str, ok := value.(string); ok {
+			values[i] = str
+		}
+	}
+	return values, nil
+}
+
 //func RedisExpire(key string, expiration time.Duration) error {
 //	ctx := context.Background()
 //	return RDB.Expire(ctx, key, expiration).Err()

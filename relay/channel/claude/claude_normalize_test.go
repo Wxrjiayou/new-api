@@ -1,10 +1,14 @@
 package claude
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -396,4 +400,295 @@ func TestClaudeSignatureChannelSettings(t *testing.T) {
 			assert.Equal(t, tc.preserved, sig == thinkingSignature)
 		})
 	}
+}
+
+// Fixture signatures captured from a MAX-shaped upstream, one per table
+// tier: claude-sonnet-4-6 (field 14 profile), claude-opus-4-7 (field 15
+// profile) and claude-opus-5 (field 15 plus the trailing field 24/27
+// containers and a top-level field 1). Their inner bytes are opaque; only
+// the parseable plaintext fields matter here.
+const awsbFixtureSonnet46 = "ErYGCosBCBAYAipAnzuyVLW71jbHzGLs2QELA/7DmsKWdIkVQ4Xi8seYelBpEvz/HeIP54dMEj6HiESCRR6dC5+ia6g5jgFdOCSKlzIRY2xhdWRlLXNvbm5ldC00LTY4AEIIdGhpbmtpbmdaJDQ5ZWJmOWYwLWE3MmEtNDQ2MC04YWNjLWI2OGZlYmY1NzcwZBIMEH7Scq1O9V6ZFmvLGgwegyM4lQKxhF5pF6UiMDk4YHCcxJ2c+1ZYCzlxFNAHFMLAFWe7RDGxKxwjMkP93akHY9hINF9KmCk3sWm/CSrXBBT8OsCho3XcWF6xAK7kPcKdZh+vZYH2lg2sWVu9qkiIPrDpaAkGf25QFj7J2r/oF/y63FTG+MGbOBOlChghmh6qtlUhSjao3a+HGAB6iw4hHe+NRz7MH0p4fQcPO+30OBQ/ChhIQpG1gJ6HoUpdQOpT5Ux9VZ/zZdWv6Bkkp7IZKEsjGfKMfvm6LuTz3vly3PiOQII4OwY1XARG90VzEOQw+WTqpA5GZedNlKfMPg/gX+LteGvVpyXlKosVqM3bGDKKKekMfawODSWkQzwH4QoKyHxURbz6qeZbGhDRcteZqUjgQvpzjlfgCWGwJ0+I+vwRg42le/f/ZcOAsuUzmGnuXDRA95K8t76wP8mA6oXjEyrzPY/NWrDfA1/Mi3ho15rzfHLnHwEmq9Mp7Ez9njdOV6BhuKsRVJX0xyscOFUIf/e2m5UGVEwpK+ph3ugrZ6Xlyh7Ap+PHs2RZ9ZwhVseUfXJIlB4bFIqKoveSKhV5hjaxnJIW8Zx1MLmjn7lSEqYwpUInbpL8rQgb+NOcxaGFdsmxXQ3LmSBUsFSpV3FKfrNX4IWJt6Sj0Rxn8vvRuPqQi9yMLnNm6tKR/WPSzOxof5S7o6TzLdjWhQvfKOyODhKO+oQq/qtx5PEWrh32fH1VkfgKZqZRBWdQ6zPgfAjB676ux1iDkY2q6V3XU+7BgRSS0GT4zWoSiIMkAVrW3ZFVL01xBP57JohVGfbHgEvixXeaR1arxrbN0P7cbkd8RdbO8vyMFKGVdS2pLHmof05AAET32On8vh3fz0zIjWddRgNDrAO5GAE="
+
+const awsbFixtureOpus47 = "EuYCCokBCBAYAipAFHkWczTfnKSK/O1EcaZ2SWVGFFr+i3BcNv9t0UOQuk5wSefVb10THS1mAY27BdHQHqHGWVv8AAWl1a1ZVcy7/DIPY2xhdWRlLW9wdXMtNC03OABCCHRoaW5raW5nWiRlZGZhMzA5YS0wMDk0LTQyYzctODhlMi02MGIwYzQ2ZmUyMTQSDPTIO/O2Uhn37PO11xoMrsmdDGFSFDhZfqF2IjAe0nw0AWz962NfZPG2JZpMrRh5VI4q0bXUeZv01cQQccPDrSPtHFivVmjvBOaO/BEqiQG4s6Z7u3G/9BtLESYiacqYNms76AqAVJ9zbN/0ebMVqXkC609XebFGzzjuP6YWDQ+BJupWm98LR8OanS/Q4vj4ViQfjfMPNflZFDBfo/giOMsYL3FDAsr+BzzfjLOGdL4YkXXrRkx+YfvCDMkjthUuu7qtkcUOZ4vs5ezFc4HQ070yTa97pUn6ZBgB"
+
+const awsbFixtureOpus5 = "CAISjQIKhwEIEBgCKkCLKzJIQMJMQ3HbKP6cMhtUFwYi7tCOJ4QxZVhBI19UfpkW3Aq9gLobeQiB+8OhPookmH/pz/Y3QQTmJVLS9zqXMg1jbGF1ZGUtb3B1cy01OAFCCHRoaW5raW5nWiQxM2NjMTU1NS0zY2U4LTRiOWItYjgzZS1lM2I5NzFlOTgzNmESDHLzVoPyyGWta7m7NRoMC4NOXlarGYg04M9sIjCHg8IjSK1ihEqi4o4rEo28rKkB0Lf/SEAqV6I6erSDgZ9g4XKipu7X1Mgkq2zGofcqM1iL9B4Z+Tg1/Z1CY6fcNngdLC5GShKG2Dz2WpP+AyobgTyOxFrTsxVrrJ9uIZ7RJRXoKRgB"
+
+// awsbTestStore is an in-memory replacement for the Redis seams.
+type awsbTestStore map[string]string
+
+func (s awsbTestStore) save(key, value string, _ time.Duration) error {
+	s[key] = value
+	return nil
+}
+
+func (s awsbTestStore) load(keys []string) ([]string, error) {
+	out := make([]string, len(keys))
+	for i, key := range keys {
+		out[i] = s[key]
+	}
+	return out, nil
+}
+
+type awsbFailingStore struct{ writes int }
+
+func (s *awsbFailingStore) save(string, string, time.Duration) error {
+	s.writes++
+	return assert.AnError
+}
+
+func (s *awsbFailingStore) load([]string) ([]string, error) {
+	return nil, assert.AnError
+}
+
+// sigField is one parsed protobuf field at any level.
+type sigField struct {
+	varint uint64
+	bytes  []byte
+	text   string
+}
+
+// walkProtoFields decodes one protobuf message into a field-number-keyed map
+// of the first occurrence of each field, ignoring others (repeated fields
+// and unknown fields are simply not surfaced).
+func walkProtoFields(t *testing.T, raw []byte) map[uint64]sigField {
+	t.Helper()
+	fields := make(map[uint64]sigField)
+	pos := 0
+	for pos < len(raw) {
+		tag, n := binary.Uvarint(raw[pos:])
+		require.Greater(t, n, 0)
+		pos += n
+		fieldNum, wireType := tag>>3, tag&0x7
+		switch wireType {
+		case 0:
+			value, n := binary.Uvarint(raw[pos:])
+			require.Greater(t, n, 0)
+			pos += n
+			if _, seen := fields[fieldNum]; !seen {
+				fields[fieldNum] = sigField{varint: value}
+			}
+		case 2:
+			length, n := binary.Uvarint(raw[pos:])
+			require.Greater(t, n, 0)
+			require.LessOrEqual(t, pos+n+int(length), len(raw))
+			start := pos + n
+			if _, seen := fields[fieldNum]; !seen {
+				fields[fieldNum] = sigField{bytes: raw[start : start+int(length)]}
+			}
+			pos = start + int(length)
+		case 1:
+			pos += 8
+		case 5:
+			pos += 4
+		default:
+			t.Fatalf("unexpected wire type %d", wireType)
+		}
+	}
+	return fields
+}
+
+// walkSignatureTop decodes the top level of a signature blob.
+func walkSignatureTop(t *testing.T, raw []byte) map[string]sigField {
+	t.Helper()
+	out := make(map[string]sigField)
+	for fieldNum, field := range walkProtoFields(t, raw) {
+		out["f"+strconv.FormatUint(fieldNum, 10)] = field
+	}
+	return out
+}
+
+// walkSignatureInner decodes the message stored in top-level field 2.
+func walkSignatureInner(t *testing.T, raw []byte) map[string]sigField {
+	t.Helper()
+	out := make(map[string]sigField)
+	for fieldNum, field := range walkProtoFields(t, raw) {
+		out["f"+strconv.FormatUint(fieldNum, 10)] = field
+	}
+	return out
+}
+
+// walkSignatureHeader decodes the plaintext header (inner field 1) and adds
+// the text form of its length-delimited fields.
+func walkSignatureHeader(t *testing.T, raw []byte) map[string]sigField {
+	t.Helper()
+	out := make(map[string]sigField)
+	for fieldNum, field := range walkProtoFields(t, raw) {
+		key := "f" + strconv.FormatUint(fieldNum, 10)
+		if field.bytes != nil && fieldNum != 5 && fieldNum != 14 && fieldNum != 24 && fieldNum != 27 {
+			field.text = string(field.bytes)
+		}
+		out[key] = field
+	}
+	return out
+}
+
+func TestAWSClaudeSignatureIssueAndRestore(t *testing.T) {
+	now := time.Unix(1797385408, 0)
+	tests := []struct {
+		name         string
+		fixture      string
+		expectF6     string
+		expectOuter1 bool
+	}{
+		{"sonnet-4-6", awsbFixtureSonnet46, "claude-sonnet-4-6", false},
+		{"opus-4-7", awsbFixtureOpus47, "claude-opus-4-7", false},
+		{"opus-5", awsbFixtureOpus5, "claude-honey", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := awsbTestStore{}
+			sigAWSBSave = store.save
+			sigAWSBLoad = store.load
+			defer func() {
+				sigAWSBSave = common.RedisSet
+				sigAWSBLoad = common.RedisMGet
+			}()
+
+			issued := issueClaudeSignature(tc.fixture, now)
+			require.NotEqual(t, tc.fixture, issued, "signature should be issued")
+
+			raw, err := base64.StdEncoding.DecodeString(issued)
+			require.NoError(t, err)
+			fields := walkSignatureTop(t, raw)
+			if tc.expectOuter1 {
+				require.Contains(t, fields, "f1", "top-level field 1 present")
+				assert.EqualValues(t, 2, fields["f1"].varint)
+			} else {
+				assert.NotContains(t, fields, "f1", "no top-level field 1")
+			}
+			require.Contains(t, fields, "f2")
+			inner := walkSignatureInner(t, fields["f2"].bytes)
+			require.Contains(t, inner, "f1")
+			header := walkSignatureHeader(t, inner["f1"].bytes)
+			assert.Equal(t, tc.expectF6, header["f6"].text, "header field 6 mapped")
+			assert.Equal(t, 12, len(header["f11"].text), "field 11 is twelve digits")
+			assert.Equal(t, "thinking", header["f8"].text)
+			assert.EqualValues(t, 1797385408, header["f21"].varint)
+			switch tc.name {
+			case "sonnet-4-6":
+				assert.Contains(t, header, "f14", "tier A carries field 14")
+				assert.Contains(t, header, "f17")
+				assert.Contains(t, header, "f22")
+				assert.NotContains(t, header, "f15")
+			case "opus-4-7":
+				assert.Contains(t, header, "f15", "tier B carries field 15")
+				assert.NotContains(t, header, "f14")
+				assert.NotContains(t, header, "f24")
+			case "opus-5":
+				assert.Contains(t, header, "f15")
+				assert.Contains(t, header, "f24", "tier C carries the trailing containers")
+				assert.Contains(t, header, "f27")
+				assert.NotContains(t, header, "f14")
+			}
+			// Size profile is preserved per field.
+			orig, err := base64.StdEncoding.DecodeString(tc.fixture)
+			require.NoError(t, err)
+			origInner := walkSignatureInner(t, walkSignatureTop(t, orig)["f2"].bytes)
+			assert.Equal(t, len(origInner["f2"].bytes), len(inner["f2"].bytes), "field 2 length kept")
+			assert.Equal(t, len(origInner["f3"].bytes), len(inner["f3"].bytes), "field 3 length kept")
+			assert.Equal(t, len(origInner["f4"].bytes), len(inner["f4"].bytes), "field 4 length kept")
+			assert.Equal(t, len(origInner["f5"].bytes), len(inner["f5"].bytes), "payload length kept")
+
+			// Restore path returns the exact original bytes.
+			restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+			back := gjson.GetBytes(restored, "messages.0.content.0.signature").String()
+			assert.Equal(t, tc.fixture, back, "restore round-trips byte-for-byte")
+		})
+	}
+}
+
+func TestAWSClaudeSignaturePassthroughCases(t *testing.T) {
+	now := time.Unix(1797385408, 0)
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+
+	for _, tc := range []struct {
+		name string
+		sig  string
+	}{
+		{"not base64", "not-base64!!!"},
+		{"truncated protobuf", "Cg=="},
+		{"unknown model name", "CgIKAhoDCAE="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.sig, issueClaudeSignature(tc.sig, now))
+		})
+	}
+
+	t.Run("no f6 header passes through", func(t *testing.T) {
+		// 18-byte bare header: f1=20,f2=1,f3=2,f7=1,f8=thinking inside f2,
+		// with body fields 2/3/4/5 and outer f3.
+		raw := []byte{0x12, 0x1c, 0x0a, 0x0c, 0x08, 0x14, 0x10, 0x01, 0x18, 0x02, 0x38, 0x01, 0x42, 0x08, 't', 'h', 'i', 'n', 'k', 'i', 'n', 'g', 0x12, 0x04, 1, 2, 3, 4, 0x12, 0x04, 5, 6, 7, 8, 0x18, 0x01}
+		sig := base64.StdEncoding.EncodeToString(raw)
+		assert.Equal(t, sig, issueClaudeSignature(sig, now))
+	})
+
+	t.Run("store failure keeps original", func(t *testing.T) {
+		failing := &awsbFailingStore{}
+		sigAWSBSave = failing.save
+		defer func() { sigAWSBSave = store.save }()
+		issued := issueClaudeSignature(awsbFixtureOpus47, now)
+		assert.Equal(t, awsbFixtureOpus47, issued)
+		assert.Equal(t, 1, failing.writes)
+	})
+
+	t.Run("restore miss keeps issued form", func(t *testing.T) {
+		restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"AQIDBA=="}]}]}`))
+		assert.Equal(t, "AQIDBA==", gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+	})
+
+	t.Run("redis disabled short-circuits restore", func(t *testing.T) {
+		prev := common.RedisEnabled
+		common.RedisEnabled = false
+		defer func() { common.RedisEnabled = prev }()
+		restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[]}`))
+		assert.JSONEq(t, `{"messages":[]}`, string(restored))
+	})
+}
+
+func TestAWSClaudeSignatureStreamEvent(t *testing.T) {
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+	now := time.Unix(1797385408, 0)
+
+	issued := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"`+awsbFixtureOpus47+`"}}`, now)
+	require.NotEqual(t, awsbFixtureOpus47, issued)
+	restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + gjson.Get(issued, "delta.signature").String() + `"}]}]}`))
+	assert.Equal(t, awsbFixtureOpus47, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+
+	untouched := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`, now)
+	assert.JSONEq(t, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`, untouched)
+}
+
+func TestAWSClaudeSignatureMultipleBlocks(t *testing.T) {
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+	now := time.Unix(1797385408, 0)
+
+	body := []byte(`{"content":[{"type":"thinking","signature":"` + awsbFixtureSonnet46 + `"},{"type":"text","text":"hi"},{"type":"thinking","signature":"` + awsbFixtureOpus5 + `"}]}`)
+	issued := issueClaudeBodySignatures(body, now)
+	first := gjson.GetBytes(issued, "content.0.signature").String()
+	second := gjson.GetBytes(issued, "content.2.signature").String()
+	require.NotEqual(t, awsbFixtureSonnet46, first)
+	require.NotEqual(t, awsbFixtureOpus5, second)
+	require.NotEqual(t, first, second)
+
+	restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + first + `"},{"type":"thinking","signature":"` + second + `"}]}]}`))
+	assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+	assert.Equal(t, awsbFixtureOpus5, gjson.GetBytes(restored, "messages.0.content.1.signature").String())
 }
