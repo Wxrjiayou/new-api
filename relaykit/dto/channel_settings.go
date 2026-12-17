@@ -24,6 +24,8 @@ type ChannelSettings struct {
 	ForceClaudeFormat         bool   `json:"force_claude_format,omitempty"`
 	NormalizeClaudeBody       bool   `json:"normalize_claude_body,omitempty"`
 	NormalizeClaudeHeaders    bool   `json:"normalize_claude_headers,omitempty"`
+	// PreserveClaudeSignature keeps thinking signatures intact during response normalization.
+	PreserveClaudeSignature bool `json:"preserve_claude_signature,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins

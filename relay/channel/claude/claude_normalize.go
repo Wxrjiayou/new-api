@@ -340,7 +340,7 @@ func stripClaudeStreamUpstreamReqID(data string) string {
 
 // normalizeClaudeBody normalizes a non-streaming Claude response body to match
 // official API format: removes Max-specific fields, adds official-only fields.
-func normalizeClaudeBody(data []byte) []byte {
+func normalizeClaudeBody(data []byte, preserveSignature bool) []byte {
 	data = deleteBytes(data, "usage.iterations")
 	data = deleteBytes(data, "usage.cache_creation")
 	data = deleteBytes(data, "context_management")
@@ -352,6 +352,9 @@ func normalizeClaudeBody(data []byte) []byte {
 	}
 	if !gjson.GetBytes(data, "container").Exists() {
 		data = setBytes(data, "container", nil)
+	}
+	if preserveSignature {
+		return data
 	}
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
 		if value.Get("type").String() == "thinking" && value.Get("signature").String() != "" {
@@ -366,7 +369,7 @@ func normalizeClaudeBody(data []byte) []byte {
 }
 
 // normalizeClaudeStreamEvent normalizes a single SSE event string for streaming.
-func normalizeClaudeStreamEvent(data string, eventType string) string {
+func normalizeClaudeStreamEvent(data string, eventType string, preserveSignature bool) string {
 	switch eventType {
 	case "message_start":
 		data = deleteStr(data, "message.context_management")
@@ -390,7 +393,7 @@ func normalizeClaudeStreamEvent(data string, eventType string) string {
 		}
 	case "content_block_delta":
 		data = deleteStr(data, "delta.estimated_tokens")
-		if gjson.Get(data, "delta.type").String() == "signature_delta" {
+		if !preserveSignature && gjson.Get(data, "delta.type").String() == "signature_delta" {
 			sig := gjson.Get(data, "delta.signature").String()
 			if cleaned := stripMaxSignatureFields(sig); cleaned != sig {
 				data = setStr(data, "delta.signature", cleaned)

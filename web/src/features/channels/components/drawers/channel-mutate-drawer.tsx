@@ -338,6 +338,7 @@ const SENSITIVE_FORM_FIELDS = [
   'force_claude_format',
   'normalize_claude_body',
   'normalize_claude_headers',
+  'preserve_claude_signature',
   'thinking_to_content',
   'proxy',
   'http_protocol',
@@ -2198,6 +2199,29 @@ export function ChannelMutateDrawer({
               <Switch
                 disabled={sensitiveLocked || currentForceClaudeFormat}
                 checked={field.value || currentForceClaudeFormat}
+                onCheckedChange={field.onChange}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={form.control}
+        name='preserve_claude_signature'
+        render={({ field }) => (
+          <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+            <div className='space-y-0.5'>
+              <FormLabel>{t('Preserve Claude thinking signatures')}</FormLabel>
+              <FormDescription>
+                {t(
+                  'Keep upstream signatures unchanged during response normalization so they can be reused in later turns.'
+                )}
+              </FormDescription>
+            </div>
+            <FormControl>
+              <Switch
+                disabled={sensitiveLocked}
+                checked={field.value ?? false}
                 onCheckedChange={field.onChange}
               />
             </FormControl>
