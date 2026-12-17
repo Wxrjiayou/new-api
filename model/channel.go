@@ -1171,6 +1171,12 @@ func (channel *Channel) ValidateSettings() error {
 	if err := channelParams.ValidateHTTPTransport(); err != nil {
 		return err
 	}
+	if channelParams.AWSBClaudeSignature && channelParams.PreserveClaudeSignature {
+		return fmt.Errorf("awsb_claude_signature cannot be combined with preserve_claude_signature")
+	}
+	if channelParams.AWSBClaudeSignature && channelParams.PassThroughBodyEnabled {
+		return fmt.Errorf("awsb_claude_signature cannot be combined with pass_through_body_enabled")
+	}
 	channelOtherSettings := &dto.ChannelOtherSettings{}
 	if channel.OtherSettings != "" {
 		err := common.UnmarshalJsonStr(channel.OtherSettings, channelOtherSettings)

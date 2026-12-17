@@ -33,6 +33,20 @@ func TestChannelValidateSettingsRejectsInvalidHTTPTransport(t *testing.T) {
 			setting: dto.ChannelSettings{HTTPProtocol: "http1", HTTP2ConnectionShards: 2},
 			wantErr: "http2_connection_shards",
 		},
+		{
+			name:    "awsb and preserve signature together rejected",
+			setting: dto.ChannelSettings{AWSBClaudeSignature: true, PreserveClaudeSignature: true},
+			wantErr: "preserve_claude_signature",
+		},
+		{
+			name:    "awsb with body passthrough rejected",
+			setting: dto.ChannelSettings{AWSBClaudeSignature: true, PassThroughBodyEnabled: true},
+			wantErr: "pass_through_body_enabled",
+		},
+		{
+			name:    "awsb signature alone valid",
+			setting: dto.ChannelSettings{AWSBClaudeSignature: true},
+		},
 	}
 
 	for _, tt := range tests {
