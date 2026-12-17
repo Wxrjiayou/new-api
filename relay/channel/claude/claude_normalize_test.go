@@ -692,3 +692,42 @@ func TestAWSClaudeSignatureMultipleBlocks(t *testing.T) {
 	assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
 	assert.Equal(t, awsbFixtureOpus5, gjson.GetBytes(restored, "messages.0.content.1.signature").String())
 }
+
+func TestAWSClaudeSignatureHandlerMount(t *testing.T) {
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+	prev := common.RedisEnabled
+	common.RedisEnabled = true
+	defer func() { common.RedisEnabled = prev }()
+
+	body := []byte(`{"type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"thinking","thinking":"","signature":"` + awsbFixtureSonnet46 + `"}],"stop_reason":"end_turn"}`)
+	for _, tc := range []struct {
+		name    string
+		setting string
+		issued  bool
+	}{
+		{"awsb off", `{"normalize_claude_body":true}`, false},
+		{"awsb on", `{"normalize_claude_body":true,"awsb_claude_signature":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{}}
+			require.NoError(t, common.UnmarshalJsonStr(tc.setting, &info.ChannelSetting))
+			require.Nil(t, HandleClaudeResponseData(c, info, &ClaudeResponseInfo{}, nil, body))
+			sig := gjson.GetBytes(w.Body.Bytes(), "content.0.signature").String()
+			require.NotEmpty(t, sig)
+			assert.Equal(t, tc.issued, sig != awsbFixtureSonnet46)
+			if tc.issued {
+				restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + sig + `"}]}]}`))
+				assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+			}
+		})
+	}
+}

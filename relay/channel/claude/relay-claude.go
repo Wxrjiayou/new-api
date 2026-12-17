@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -122,9 +123,12 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 		if shouldNormalizeBody(info) {
-			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.PreserveClaudeSignature)
+			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature)
 		}
 		data = stripClaudeStreamUpstreamReqID(data)
+		if shouldAlignClaudeSignature(info) {
+			data = issueClaudeStreamSignature(data, time.Now())
+		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
@@ -418,7 +422,7 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 	if !claudeInfo.Done {
 		delta := fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":%d}}`, claudeInfo.Usage.CompletionTokens)
 		if shouldNormalizeBody(info) {
-			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.PreserveClaudeSignature)
+			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature)
 		}
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_delta"}, delta)
 	}
@@ -487,11 +491,14 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	case types.RelayFormatClaude:
 		if shouldNormalizeBody(info) {
-			responseData = normalizeClaudeBody(data, info.ChannelSetting.PreserveClaudeSignature)
+			responseData = normalizeClaudeBody(data, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature)
 		} else {
 			responseData = data
 		}
 		responseData = stripClaudeUpstreamReqID(responseData)
+		if shouldAlignClaudeSignature(info) {
+			responseData = issueClaudeBodySignatures(responseData, time.Now())
+		}
 	case types.RelayFormatGemini:
 		{
 			convertResult, convertErr := service.ConvertResponse(c, info, types.RelayFormatGemini, &claudeResponse)
