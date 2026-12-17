@@ -61,7 +61,7 @@ f5/f14 等常量字节来自 22 条真实 Bedrock 响应样本（`awsb-claude-re
 - `common/redis.go`：新增 `RedisMGet`（批量读，缺失键空串占位；与同族一致不检查 `RedisEnabled`，gate 在调用方）。
 - `relay/channel/claude/relay-claude.go`：流式 `signature_delta` 事件与非流式 `RelayFormatClaude` 分支挂载颁发；归一化的签名裁剪对开启渠道跳过（`preserve || awsb`）。
 - `relay/claude_handler.go`：`requestplugin.Egress` 之后调用 `RestoreAWSClaudeSignatureIDs`。
-- 前端未接入（按本次范围要求），开关可通过渠道 setting JSON 直接配置。
+- 前端：`channel-mutate-drawer.tsx` 新增开关（位于「保留 Claude 思考签名」之后）、`channel-form.ts` 五处接线、`channel-configuration.ts` 配置徽标、七个 locale 全部翻译，并附保存 payload 测试（114 用例全通过）。
 
 ## Redis 容量与运维
 
@@ -90,5 +90,5 @@ f5/f14 等常量字节来自 22 条真实 Bedrock 响应样本（`awsb-claude-re
 
 - 未向真实 MAX 渠道发请求做线上闭环（本地测试全部用捕获的 fixture）。
 - 5.5 系透传假设（外层 f1=4 一致性）未用真实 MAX 流量核实；若不一致需在表中加对应条目，表结构已预留。
-- 前端开关 UI 与七语言文案未做（按范围要求）；配置走 setting JSON。
 - `redacted_thinking.data` 不在本功能范围。
+- 未做 `bun run i18n:sync` 全量校验（文案按 preserve 键相邻位置手工对齐插入，键名与抽屉内 `t()` 调用逐字一致）。
