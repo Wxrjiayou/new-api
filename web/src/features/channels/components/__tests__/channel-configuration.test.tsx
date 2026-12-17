@@ -1702,6 +1702,43 @@ test.each([false, true])(
   }
 )
 
+test.each([false, true])(
+  'Claude signature Bedrock alignment toggles independently when initially %s',
+  async (enabled) => {
+    editingChannel = {
+      ...editingChannel,
+      type: 14,
+      setting: JSON.stringify({
+        preserve_claude_signature: true,
+        awsb_claude_signature: enabled || undefined,
+      }),
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+    const toggle = screen.getByRole('switch', {
+      name: 'Align Claude thinking signatures with Bedrock',
+    })
+    expect(toggle).toBeEnabled()
+    expect(toggle).toHaveAttribute('aria-checked', String(enabled))
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', String(!enabled))
+    expect(
+      screen.getByRole('switch', { name: 'Preserve Claude thinking signatures' })
+    ).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const payload = put.mock.calls[0]?.[1] as { setting: string }
+    const setting = JSON.parse(payload.setting)
+    expect(setting.preserve_claude_signature).toBe(true)
+    expect(setting.awsb_claude_signature).toBe(enabled ? undefined : true)
+  }
+)
+
 test('request processing configuration does not mark the network category as configured', async () => {
   editingChannel = {
     ...editingChannel,

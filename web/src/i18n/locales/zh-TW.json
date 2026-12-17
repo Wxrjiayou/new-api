@@ -5060,6 +5060,8 @@
     "Prepend to Start": "追加到開頭",
     "Prepend value to array / string / object start": "把值追加到陣列/字串/物件開頭",
     "Presence Penalty": "存在懲罰",
+    "Align Claude thinking signatures with Bedrock": "Claude 思考簽章對齊 Bedrock 形態",
+    "Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures or body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.": "按 Bedrock 側觀察到的形態重新簽發思考簽章，回傳時還原為原始值。需要 Redis。不可與「保留 Claude 思考簽章」或請求體透傳同時開啟。涵蓋 4.x 與 5 系模型；無頭部的更新格式原樣透傳。",
     "Preserve Claude thinking signatures": "保留 Claude 思考簽章",
     "Preserve the original field when applying this rule": "套用此規則時保留原始欄位",
     "Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion": "用戶端與上游 API 格式一致、需要保留上游擴充欄位時開啟；模型重新導向、參數覆寫和格式轉換將失效",

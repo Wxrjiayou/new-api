@@ -5060,6 +5060,8 @@
     "Prepend to Start": "Thêm vào đầu",
     "Prepend value to array / string / object start": "Thêm giá trị vào đầu mảng / chuỗi / đối tượng",
     "Presence Penalty": "Phạt hiện diện",
+    "Align Claude thinking signatures with Bedrock": "Căn chỉnh chữ ký khối suy nghĩ của Claude theo Bedrock",
+    "Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures or body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.": "Phát hành chữ ký khối suy nghĩ mới theo dạng quan sát được ở phía Bedrock và khôi phục bản gốc khi gửi ngược lại. Cần Redis. Không thể bật cùng với « Giữ chữ ký khối suy nghĩ của Claude » hoặc truyền thẳng phần thân yêu cầu. Hỗ trợ mô hình 4.x và chuỗi 5; các định dạng mới không có header được truyền nguyên trạng.",
     "Preserve Claude thinking signatures": "Giữ chữ ký khối suy nghĩ của Claude",
     "Preserve the original field when applying this rule": "Giữ trường gốc khi áp dụng quy tắc này",
     "Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion": "Giữ các trường riêng của thượng nguồn khi định dạng API khớp nhau; bỏ qua chuyển hướng mô hình, ghi đè tham số và chuyển đổi định dạng",

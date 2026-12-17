@@ -5060,6 +5060,8 @@
     "Prepend to Start": "Ajouter au début",
     "Prepend value to array / string / object start": "Ajouter la valeur au début du tableau / chaîne / objet",
     "Presence Penalty": "Pénalité de présence",
+    "Align Claude thinking signatures with Bedrock": "Aligner les signatures de réflexion de Claude sur Bedrock",
+    "Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures or body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.": "Émet des signatures de réflexion neuves conformes à la forme observée côté Bedrock et restaure les originales au retour. Nécessite Redis. Ne peut pas être combiné avec « Conserver les signatures de réflexion de Claude » ni avec le transfert du corps de requête. Couvre les modèles 4.x et série 5 ; les formats plus récents sans en-tête restent inchangés.",
     "Preserve Claude thinking signatures": "Conserver les signatures de réflexion de Claude",
     "Preserve the original field when applying this rule": "Conserver le champ original lors de l’application de cette règle",
     "Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion": "Conserve les champs propres au service amont si les formats API correspondent ; désactive la redirection de modèle, la substitution de paramètres et la conversion de format",
