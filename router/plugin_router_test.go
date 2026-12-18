@@ -868,6 +868,126 @@ func TestProductionPluginRoutePipelineRequiresTokenAuth(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), "error")
 }
 
+func TestDoubaoAssetForwarding(t *testing.T) {
+	h := newRelayHarness(t)
+	ch := h.pluginChannel("doubao", "asset-upstream")
+	ch.Models = "seedance-main"
+	ch.Priority = common.GetPointer(int64(10))
+	ch.Weight = common.GetPointer(uint(1))
+	ch.Group = "other,default"
+	base := h.upstream.URL + "/proxy/"
+	ch.BaseURL = &base
+	h.install(t, ch)
+	// None of these channels should receive a request, even if the request
+	// explicitly names a model only the lower-priority channel serves.
+	low := h.pluginChannel("doubao", "lower")
+	low.Models = "doubao-seedance-2-0"
+	low.Priority = common.GetPointer(int64(9))
+	other := h.pluginChannel("doubao", "other-group")
+	other.Group = "default-extra"
+	other.Priority = common.GetPointer(int64(99))
+	disabled := h.pluginChannel("doubao", "disabled")
+	disabled.Status = common.ChannelStatusManuallyDisabled
+	disabled.Priority = common.GetPointer(int64(99))
+	unrelated := h.pluginChannel("kling", "unrelated")
+	unrelated.Priority = common.GetPointer(int64(99))
+	zero := h.pluginChannel("doubao", "zero-weight")
+	zero.Priority = ch.Priority
+	zero.Weight = common.GetPointer(uint(0))
+	exhausted := h.pluginChannel("doubao", "unavailable")
+	exhausted.ChannelInfo.IsMultiKey = true
+	exhausted.ChannelInfo.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
+	exhausted.Priority = common.GetPointer(int64(99))
+	for _, candidate := range []*model.Channel{low, other, disabled, unrelated, zero, exhausted} {
+		require.NoError(t, candidate.Insert())
+	}
+	model.InitChannelCache()
+	doubao, found := jsplugin.DefaultRegistry.Get("doubao")
+	require.True(t, found)
+	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{doubao}, productionPluginRouteHandlers)
+	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch, controller.RelayNotFound)
+	const reply = `{"Result":{"Id":"asset-upstream-123","Status":"Active"}}`
+	h.upstream.respond = func(w http.ResponseWriter, _ int, request capturedRequest) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if request.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if strings.Contains(request.URL, "GetAsset") {
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"Message":"limit"}`)
+			return
+		}
+		_, _ = io.WriteString(w, reply)
+	}
+	unauth := performPluginRequest(outer, http.MethodGet, "/v3/library/assets")
+	require.Equal(t, http.StatusUnauthorized, unauth.Code, unauth.Body.String())
+	require.Empty(t, h.upstream.captured())
+
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		response           string
+	}{
+		{"POST", "/v3/library/assets", `{ "Name": "demo", "URL":"https://example.org/a", "AssetType":"Image","Model":"doubao-seedance-2-0" }`, 200, reply},
+		{"POST", "/v3/library/assets?Action=GetAsset", `{"Id":"asset-upstream-123"}`, 429, `{"Message":"limit"}`},
+		{"GET", "/doubao/v3/library/assets?page_size=10&name=a%20b&tag=a&tag=b", "", 200, reply},
+		{"GET", "/v3/library/assets/asset-123", "", 200, reply},
+		{"DELETE", "/v3/library/assets/asset-123", "", 204, ""},
+		{"POST", "/v3/asset?Action=ListAssetGroups&Version=2024-01-01", "{}", 200, reply},
+		{"POST", "/v3/asset/doubao-seedance-2-0?Action=CreateAssetGroup", `{"Name":"group"}`, 200, reply},
+		{"POST", "/v3/assets/UpdateAsset", `{"Id":"asset-1","Name":"abc"}`, 200, reply},
+		{"GET", "/v3/assets/asset-1?model=abc", "", 200, reply},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			h.upstream.reset()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+relayTestToken)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Cookie", "local=dummy")
+			rec := httptest.NewRecorder()
+			outer.ServeHTTP(rec, req)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			assert.Equal(t, tc.response, rec.Body.String())
+			if tc.status == 429 {
+				assert.Equal(t, "3", rec.Header().Get("Retry-After"))
+			}
+			got := h.upstream.captured()
+			require.Len(t, got, 1)
+			assert.Equal(t, tc.method, got[0].Method)
+			assert.Equal(t, "/proxy"+strings.TrimPrefix(tc.path, "/doubao"), got[0].URL)
+			assert.Equal(t, tc.body, got[0].Body)
+			assert.Equal(t, "Bearer asset-upstream", got[0].Header.Get("Authorization"))
+			assert.Empty(t, got[0].Header.Get("Cookie"))
+			assert.Equal(t, "application/json", got[0].Header.Get("Content-Type"))
+		})
+	}
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		h.upstream.reset()
+		req := httptest.NewRequest(http.MethodGet, "/v3/library/assets", nil)
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		rec := httptest.NewRecorder()
+		outer.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		got := h.upstream.captured()
+		require.Len(t, got, 1)
+		assert.Equal(t, "Bearer asset-upstream", got[0].Header.Get("Authorization"))
+	}
+	h.install(t, other)
+	h.upstream.reset()
+	req := httptest.NewRequest(http.MethodGet, "/v3/library/assets", nil)
+	req.Header.Set("Authorization", "Bearer "+relayTestToken)
+	rec := httptest.NewRecorder()
+	outer.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.Empty(t, h.upstream.captured())
+	var tasks int64
+	require.NoError(t, model.DB.Model(&model.Task{}).Count(&tasks).Error)
+	assert.Zero(t, tasks)
+}
+
 func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 	previousDB := model.DB
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

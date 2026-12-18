@@ -344,10 +344,10 @@ export const meta = {
   name: "Doubao",
   icon: "Doubao.Color",
   description: {
-    en: "Volcengine Doubao Seedance video generation and Seedream image generation",
-    zh: "火山引擎豆包 Seedance 视频生成与 Seedream 图片生成",
+    en: "Doubao Seedance video, Seedream images and asset library forwarding",
+    zh: "豆包 Seedance 视频生成、Seedream 图片生成与素材库转发",
   },
-  version: "1.5.0",
+  version: "1.6.0",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(IMAGE_MODELS)),
@@ -363,6 +363,18 @@ export const meta = {
   ),
   // Ark's own paths; the gateway also serves each under /doubao.
   routes: [
+    // Asset operations use the token's group and keep the upstream asset IDs.
+    { method: "POST", path: "/v3/library/assets", type: "asset" },
+    { method: "GET", path: "/v3/library/assets", type: "asset" },
+    { method: "GET", path: "/v3/library/assets/:id", type: "asset" },
+    { method: "DELETE", path: "/v3/library/assets/:id", type: "asset" },
+    { method: "POST", path: "/v3/asset", type: "asset" },
+    { method: "POST", path: "/v3/asset/", type: "asset" },
+    { method: "POST", path: "/v3/asset/:model", type: "asset" },
+    { method: "POST", path: "/v3/assets", type: "asset" },
+    { method: "POST", path: "/v3/assets/:action", type: "asset" },
+    { method: "GET", path: "/v3/assets/:id", type: "asset" },
+    { method: "DELETE", path: "/v3/assets/:id", type: "asset" },
     { method: "POST", path: "/api/v3/contents/generations/tasks", type: "submit", decode: "createTask", render: "taskCreated" },
     { method: "GET", path: "/api/v3/contents/generations/tasks/:task_id", type: "query", render: "taskStatus" },
     // The vendor image API answers synchronously and has no task to re-query;

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -120,6 +121,88 @@ func SyncChannelCache(frequency int) {
 	}
 }
 
+// SelectAssetChannel considers each channel once regardless of its model list.
+// A pin narrows the current group's candidates and cannot grant access to another group.
+func SelectAssetChannel(groups []string, constraints *dto.ChannelConstraints) (*Channel, string, error) {
+	var channels []*Channel
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		channels = make([]*Channel, 0, len(channelsIDM))
+		for _, ch := range channelsIDM {
+			if ch.Status == common.ChannelStatusEnabled {
+				channels = append(channels, ch)
+			}
+		}
+		// Key rotation holds the polling lock before taking the cache lock.
+		channelSyncLock.RUnlock()
+	} else {
+		all, err := GetAllChannels(0, 0, true, false)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, ch := range all {
+			if ch.Status == common.ChannelStatusEnabled {
+				channels = append(channels, ch)
+			}
+		}
+	}
+	pin, pinned, _ := constraints.ResolvedPin()
+	for _, group := range groups {
+		if group == "" {
+			continue
+		}
+		var candidates []*Channel
+		var sumWeight int
+		for _, ch := range channels {
+			if pinned && ch.Id != pin.ChannelId {
+				continue
+			}
+			if !slices.Contains(ch.GetGroups(), group) {
+				continue
+			}
+			if ok, _ := ChannelSatisfiesFilters(ch, "", constraints.Filters); !ok {
+				continue
+			}
+			if ch.GetBaseURL() == "" || strings.TrimSpace(ch.Key) == "" {
+				continue
+			}
+			// Check availability without advancing the selected key's polling cursor.
+			if ch.ChannelInfo.IsMultiKey {
+				lock := GetChannelPollingLock(ch.Id)
+				lock.Lock()
+				available := false
+				for i, key := range ch.GetKeys() {
+					status, set := ch.ChannelInfo.MultiKeyStatusList[i]
+					if (!set || status == common.ChannelStatusEnabled) && strings.TrimSpace(key) != "" {
+						available = true
+						break
+					}
+				}
+				lock.Unlock()
+				if !available {
+					continue
+				}
+			}
+			if len(candidates) > 0 {
+				if ch.GetPriority() < candidates[0].GetPriority() {
+					continue
+				}
+				if ch.GetPriority() > candidates[0].GetPriority() {
+					candidates = candidates[:0]
+					sumWeight = 0
+				}
+			}
+			candidates = append(candidates, ch)
+			sumWeight += ch.GetWeight()
+		}
+		if len(candidates) > 0 {
+			selected, err := pickWeightedChannel(candidates, sumWeight)
+			return selected, group, err
+		}
+	}
+	return nil, "", nil
+}
+
 func GetRandomSatisfiedChannel(
 	group string,
 	model string,
@@ -189,6 +272,10 @@ func GetRandomSatisfiedChannel(
 		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
 	}
 
+	return pickWeightedChannel(targetChannels, sumWeight)
+}
+
+func pickWeightedChannel(targetChannels []*Channel, sumWeight int) (*Channel, error) {
 	// smoothing factor and adjustment
 	smoothingFactor := 1
 	smoothingAdjustment := 0

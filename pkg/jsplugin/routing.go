@@ -21,6 +21,7 @@ const (
 	RouteTypeSubmit  RouteType = "submit"
 	RouteTypeQuery   RouteType = "query"
 	RouteTypeDynamic RouteType = "dynamic"
+	RouteTypeAsset   RouteType = "asset"
 )
 
 type Route struct {
@@ -911,6 +912,18 @@ func validateRoute(route *Route) error {
 		return fmt.Errorf("plugin route path %q intersects reserved namespace %s", route.Path, namespace)
 	}
 	switch route.Type {
+	case RouteTypeAsset:
+		if route.Decode != "" || route.Render != "" || route.Action != "" || route.TaskIDParam != "" || route.RetainResult != nil || len(route.Models) != 0 {
+			return fmt.Errorf("asset route %s %s accepts only method, path and type", route.Method, route.Path)
+		}
+		// The asset relay skips task creation. Only the asset API can use it.
+		switch route.Method + " " + route.Path {
+		case "POST /v3/library/assets", "GET /v3/library/assets", "GET /v3/library/assets/:id", "DELETE /v3/library/assets/:id",
+			"POST /v3/asset", "POST /v3/asset/", "POST /v3/asset/:model",
+			"POST /v3/assets", "POST /v3/assets/:action", "GET /v3/assets/:id", "DELETE /v3/assets/:id":
+		default:
+			return fmt.Errorf("unsupported asset route %s %s", route.Method, route.Path)
+		}
 	case RouteTypeSubmit:
 		if route.Decode == "" || route.Render == "" || route.TaskIDParam != "" {
 			return fmt.Errorf("submit route %s %s must declare decode and render and must not declare taskIdParam", route.Method, route.Path)

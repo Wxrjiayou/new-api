@@ -145,16 +145,17 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group
 			c.Writer.Status(),
 		)
 	}
-	return []gin.HandlerFunc{
+	handlers := []gin.HandlerFunc{
 		pinRoute,
 		middleware.NativeRouteCredential(keys...),
 		middleware.TokenAuth(),
 		middleware.SystemPerformanceCheck(),
 		middleware.ModelRequestRateLimit(),
-		middleware.PrepareTaskPluginRoute(),
-		middleware.Distribute(),
-		controller.RelayTask,
 	}
+	if binding.Route.Type == jsplugin.RouteTypeAsset {
+		return append(handlers, middleware.DistributeDoubaoAsset, controller.RelayDoubaoAsset)
+	}
+	return append(handlers, middleware.PrepareTaskPluginRoute(), middleware.Distribute(), controller.RelayTask)
 }
 
 func (b *pluginGenerationBuilder) prepare(candidate, current *jsplugin.RoutingGeneration) (jsplugin.PreparedRoutingGeneration, error) {
