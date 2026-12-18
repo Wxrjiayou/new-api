@@ -10,7 +10,6 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/QuantumNous/new-api/common"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
 )
 
 // AWSB signature alignment.
@@ -65,14 +64,8 @@ func sigAWSBTTL() time.Duration {
 	return time.Duration(hours) * time.Hour
 }
 
-// shouldAlignClaudeSignature reports whether the channel asked for signature
-// issuing and the backing store is available.
-func shouldAlignClaudeSignature(info *relaycommon.RelayInfo) bool {
-	if info == nil || info.ChannelMeta == nil || !common.RedisEnabled {
-		return false
-	}
-	return info.ChannelSetting.AWSBClaudeSignature
-}
+// shouldAlignClaudeSignature was replaced by signatureProfile; see
+// claude_sig_official.go.
 
 // newSignatureID12 returns a random twelve-digit numeric string. Leading
 // zeros are valid: the observed field is digit text, not a number.
@@ -97,12 +90,15 @@ func randBytes(n int) []byte {
 	return b
 }
 
-// signatureParts holds the two values the issuer needs from an incoming
+// signatureParts holds the values the issuers need from an incoming
 // signature: the plaintext model name in header field 6 (the table lookup
-// key) and the length of the ciphertext payload in field 5 of f2 (so the
-// issued signature keeps the observable size profile of the turn).
+// key), the header's field 5 bytes when present (copied by the official
+// issuer), and the length of the ciphertext payload in field 5 of f2 (so
+// the issued signature keeps the observable size profile of the turn).
 type signatureParts struct {
 	headerF6     string
+	headerF5     []byte
+	headerF5Seen bool
 	payloadLen   int
 	outerF1      uint64
 	hasOuterF1   bool
@@ -240,6 +236,11 @@ func parseHeader(data []byte, parts *signatureParts) bool {
 			length, n := binary.Uvarint(data[pos:])
 			if n <= 0 || uint64(pos+n)+length > uint64(len(data)) {
 				return false
+			}
+			start := pos + n
+			if fieldNum == 5 && !parts.headerF5Seen {
+				parts.headerF5Seen = true
+				parts.headerF5 = data[start : start+int(length)]
 			}
 			if fieldNum == 6 && !parts.headerF6Seen {
 				value := data[pos+n : pos+n+int(length)]
@@ -463,14 +464,23 @@ func sha256HexOf(value string) string {
 	return string(sum[:])
 }
 
-// issueClaudeSignature aligns one thinking signature and stores the mapping.
-// The issued value replaces the original only when the mapping write
-// succeeded.
-func issueClaudeSignature(sig string, now time.Time) string {
+// issueClaudeSignature aligns one thinking signature with the requested
+// profile and stores the mapping. The issued value replaces the original
+// only when the mapping write succeeded.
+func issueClaudeSignature(sig string, now time.Time, profile sigProfile) string {
 	if sig == "" {
 		return sig
 	}
-	issued, ok := issueSignature(sig, now)
+	var issued string
+	var ok bool
+	switch profile {
+	case sigProfileAWSB:
+		issued, ok = issueSignature(sig, now)
+	case sigProfileOfficial:
+		issued, ok = issueOfficialSignature(sig, now)
+	default:
+		return sig
+	}
 	if !ok {
 		return sig
 	}
@@ -482,11 +492,11 @@ func issueClaudeSignature(sig string, now time.Time) string {
 
 // issueClaudeBodySignatures rewrites the thinking signatures of a
 // non-streaming response body.
-func issueClaudeBodySignatures(data []byte, now time.Time) []byte {
+func issueClaudeBodySignatures(data []byte, now time.Time, profile sigProfile) []byte {
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
 		if value.Get("type").String() == "thinking" && value.Get("signature").String() != "" {
 			sig := value.Get("signature").String()
-			if issued := issueClaudeSignature(sig, now); issued != sig {
+			if issued := issueClaudeSignature(sig, now, profile); issued != sig {
 				data = setBytes(data, "content."+key.String()+".signature", issued)
 			}
 		}
@@ -497,12 +507,12 @@ func issueClaudeBodySignatures(data []byte, now time.Time) []byte {
 
 // issueClaudeStreamSignature rewrites the signature of a signature_delta
 // event.
-func issueClaudeStreamSignature(data string, now time.Time) string {
+func issueClaudeStreamSignature(data string, now time.Time, profile sigProfile) string {
 	if gjson.Get(data, "delta.type").String() != "signature_delta" {
 		return data
 	}
 	sig := gjson.Get(data, "delta.signature").String()
-	if issued := issueClaudeSignature(sig, now); issued != sig {
+	if issued := issueClaudeSignature(sig, now, profile); issued != sig {
 		return setStr(data, "delta.signature", issued)
 	}
 	return data

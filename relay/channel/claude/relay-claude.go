@@ -123,11 +123,11 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 		if shouldNormalizeBody(info) {
-			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature)
+			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		}
 		data = stripClaudeStreamUpstreamReqID(data)
-		if shouldAlignClaudeSignature(info) {
-			data = issueClaudeStreamSignature(data, time.Now())
+		if profile := signatureProfile(info); profile != sigProfileNone {
+			data = issueClaudeStreamSignature(data, time.Now(), profile)
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
@@ -422,7 +422,7 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 	if !claudeInfo.Done {
 		delta := fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":%d}}`, claudeInfo.Usage.CompletionTokens)
 		if shouldNormalizeBody(info) {
-			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature)
+			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		}
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_delta"}, delta)
 	}
@@ -491,13 +491,13 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	case types.RelayFormatClaude:
 		if shouldNormalizeBody(info) {
-			responseData = normalizeClaudeBody(data, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature)
+			responseData = normalizeClaudeBody(data, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		} else {
 			responseData = data
 		}
 		responseData = stripClaudeUpstreamReqID(responseData)
-		if shouldAlignClaudeSignature(info) {
-			responseData = issueClaudeBodySignatures(responseData, time.Now())
+		if profile := signatureProfile(info); profile != sigProfileNone {
+			responseData = issueClaudeBodySignatures(responseData, time.Now(), profile)
 		}
 	case types.RelayFormatGemini:
 		{

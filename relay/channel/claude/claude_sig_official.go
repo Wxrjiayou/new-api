@@ -1,0 +1,132 @@
+package claude
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+)
+
+// Official first-party signature alignment.
+//
+// The gateway issues freshly generated thinking signatures whose plaintext
+// header matches the official-API-observed shape: header field 1 is 36,
+// there is no field 2, field 11 is a random UUID v4, the model name is
+// repeated inside a field 19 container, and the Bedrock-only fields (14,
+// 15, 17, 22, 24, 27) are absent. Field 5 has no per-model constant in the
+// official capture, so it is copied from the original signature's header
+// when present. Like the AWSB issuer, the body fields and payload are
+// random bytes sized to the original, and the mapping is stored under the
+// hash of the issued form so the request path can restore the original.
+
+// sigProfile selects the issued signature shape for a channel.
+type sigProfile int
+
+const (
+	// sigProfileNone leaves signatures untouched.
+	sigProfileNone sigProfile = iota
+	// sigProfileAWSB issues the Bedrock-observed shape.
+	sigProfileAWSB
+	// sigProfileOfficial issues the official first-party shape. It wins
+	// over sigProfileAWSB when legacy channel data carries both flags,
+	// even though saving such a combination is rejected.
+	sigProfileOfficial
+)
+
+// signatureProfile reports which issuer the channel asked for and whether
+// the backing store is available.
+func signatureProfile(info *relaycommon.RelayInfo) sigProfile {
+	if info == nil || info.ChannelMeta == nil || !common.RedisEnabled {
+		return sigProfileNone
+	}
+	switch {
+	case info.ChannelSetting.OfficialClaudeSignature:
+		return sigProfileOfficial
+	case info.ChannelSetting.AWSBClaudeSignature:
+		return sigProfileAWSB
+	default:
+		return sigProfileNone
+	}
+}
+
+// newSignatureUUID returns a random lowercase UUID v4. The version and
+// variant bits match the UUID captured in the official signature sample.
+func newSignatureUUID() (string, bool) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", false
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	dst := make([]byte, 36)
+	hex.Encode(dst[0:8], b[0:4])
+	dst[8] = '-'
+	hex.Encode(dst[9:13], b[4:6])
+	dst[13] = '-'
+	hex.Encode(dst[14:18], b[6:8])
+	dst[18] = '-'
+	hex.Encode(dst[19:23], b[8:10])
+	dst[23] = '-'
+	hex.Encode(dst[24:36], b[10:16])
+	return string(dst), true
+}
+
+// buildOfficialHeader assembles the plaintext header for one issued
+// signature in the official shape. Fields are emitted in ascending
+// field-number order, matching the observed capture.
+func buildOfficialHeader(entry bedrockModelEntry, headerF5 []byte, now int64) ([]byte, bool) {
+	id, ok := newSignatureUUID()
+	if !ok {
+		return nil, false
+	}
+	var header []byte
+	header = appendInt(header, 1, 36)
+	header = appendInt(header, 3, 2)
+	if headerF5 != nil {
+		header = appendLenDelim(header, 5, headerF5)
+	}
+	header = appendString(header, 6, entry.wireF6)
+	header = appendInt(header, 7, entry.headerF7)
+	header = appendString(header, 8, "thinking")
+	header = appendString(header, 11, id)
+	header = appendLenDelim(header, 19, appendString(nil, 1, entry.wireF6))
+	header = appendInt(header, 21, uint64(now))
+	return header, true
+}
+
+// issueOfficialSignature decodes the original, reads the table key, header
+// field 5 and payload length from it, and rebuilds the whole signature in
+// the official shape: header per the model entry with the copied field 5,
+// random 12/12/48-byte body fields, and a random payload of the original
+// length. ok is false whenever anything about the input does not fit the
+// expected shape.
+func issueOfficialSignature(sig string, now time.Time) (string, bool) {
+	raw, err := base64.StdEncoding.DecodeString(sig)
+	if err != nil {
+		return "", false
+	}
+	parts, ok := parseSignatureParts(raw)
+	if !ok {
+		return "", false
+	}
+	entry, ok := bedrockModelTable[parts.headerF6]
+	if !ok {
+		return "", false
+	}
+	header, ok := buildOfficialHeader(entry, parts.headerF5, now.Unix())
+	if !ok {
+		return "", false
+	}
+	inner := appendLenDelim(nil, 1, header)
+	inner = appendLenDelim(inner, 2, randBytes(body2Length))
+	inner = appendLenDelim(inner, 3, randBytes(body3Length))
+	inner = appendLenDelim(inner, 4, randBytes(body4Length))
+	inner = appendLenDelim(inner, 5, randBytes(parts.payloadLen))
+	out := appendLenDelim(nil, 2, inner)
+	out = appendInt(out, 3, 1)
+	return base64.StdEncoding.EncodeToString(out), true
+}
