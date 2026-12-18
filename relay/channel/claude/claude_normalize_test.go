@@ -713,6 +713,7 @@ func TestAWSClaudeSignatureHandlerMount(t *testing.T) {
 	}{
 		{"awsb off", `{"normalize_claude_body":true}`, false},
 		{"awsb on", `{"normalize_claude_body":true,"awsb_claude_signature":true}`, true},
+		{"official on", `{"normalize_claude_body":true,"official_claude_signature":true}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -724,6 +725,12 @@ func TestAWSClaudeSignatureHandlerMount(t *testing.T) {
 			sig := gjson.GetBytes(w.Body.Bytes(), "content.0.signature").String()
 			require.NotEmpty(t, sig)
 			assert.Equal(t, tc.issued, sig != awsbFixtureSonnet46)
+			if tc.name == "official on" {
+				dec, err := base64.StdEncoding.DecodeString(sig)
+				require.NoError(t, err)
+				header := walkSignatureHeader(t, walkSignatureInner(t, walkSignatureTop(t, dec)["f2"].bytes)["f1"].bytes)
+				assert.EqualValues(t, 36, header["f1"].varint, "official mount issues the official header shape")
+			}
 			if tc.issued {
 				restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + sig + `"}]}]}`))
 				assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
