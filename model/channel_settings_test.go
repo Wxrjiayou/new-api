@@ -47,6 +47,25 @@ func TestChannelValidateSettingsRejectsInvalidHTTPTransport(t *testing.T) {
 			name:    "awsb signature alone valid",
 			setting: dto.ChannelSettings{AWSBClaudeSignature: true},
 		},
+		{
+			name:    "official and preserve signature together rejected",
+			setting: dto.ChannelSettings{OfficialClaudeSignature: true, PreserveClaudeSignature: true},
+			wantErr: "preserve_claude_signature",
+		},
+		{
+			name:    "official with body passthrough rejected",
+			setting: dto.ChannelSettings{OfficialClaudeSignature: true, PassThroughBodyEnabled: true},
+			wantErr: "pass_through_body_enabled",
+		},
+		{
+			name:    "official and awsb signature together rejected",
+			setting: dto.ChannelSettings{OfficialClaudeSignature: true, AWSBClaudeSignature: true},
+			wantErr: "awsb_claude_signature",
+		},
+		{
+			name:    "official signature alone valid",
+			setting: dto.ChannelSettings{OfficialClaudeSignature: true},
+		},
 	}
 
 	for _, tt := range tests {

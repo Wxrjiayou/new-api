@@ -32,6 +32,13 @@ type ChannelSettings struct {
 	// before forwarding upstream. It requires Redis and cannot be combined
 	// with PreserveClaudeSignature or PassThroughBodyEnabled.
 	AWSBClaudeSignature bool `json:"awsb_claude_signature,omitempty"`
+	// OfficialClaudeSignature issues freshly generated thinking signatures
+	// whose plaintext header matches the official first-party API shape,
+	// storing the original under the issued one in Redis so later turns can
+	// be restored before forwarding upstream. It requires Redis and cannot
+	// be combined with PreserveClaudeSignature, AWSBClaudeSignature or
+	// PassThroughBodyEnabled.
+	OfficialClaudeSignature bool `json:"official_claude_signature,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins
