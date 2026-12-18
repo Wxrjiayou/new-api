@@ -340,6 +340,7 @@ const SENSITIVE_FORM_FIELDS = [
   'normalize_claude_headers',
   'preserve_claude_signature',
   'awsb_claude_signature',
+  'official_claude_signature',
   'thinking_to_content',
   'proxy',
   'http_protocol',
@@ -2239,6 +2240,29 @@ export function ChannelMutateDrawer({
               <FormDescription>
                 {t(
                   'Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures or body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.'
+                )}
+              </FormDescription>
+            </div>
+            <FormControl>
+              <Switch
+                disabled={sensitiveLocked}
+                checked={field.value ?? false}
+                onCheckedChange={field.onChange}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={form.control}
+        name='official_claude_signature'
+        render={({ field }) => (
+          <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+            <div className='space-y-0.5'>
+              <FormLabel>{t('Align Claude thinking signatures with the official API')}</FormLabel>
+              <FormDescription>
+                {t(
+                  'Issues fresh thinking signatures in the official first-party shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures, Bedrock signature alignment, or body passthrough.'
                 )}
               </FormDescription>
             </div>

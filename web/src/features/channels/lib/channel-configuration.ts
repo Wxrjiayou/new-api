@@ -67,6 +67,7 @@ const CONFIGURATION_BLOCKS = {
       'force_format',
       'preserve_claude_signature',
       'awsb_claude_signature',
+      'official_claude_signature',
       'thinking_to_content',
       'pass_through_body_enabled',
       'responses_websocket_enabled',
@@ -175,6 +176,7 @@ export function getChannelConfigurationState(
       (values.type === 1 && values.force_format) ||
       (values.type === 14 && values.preserve_claude_signature) ||
       (values.type === 14 && values.awsb_claude_signature) ||
+      (values.type === 14 && values.official_claude_signature) ||
       values.thinking_to_content ||
       (values.type !== CHANNEL_TYPE_ADVANCED_CUSTOM &&
         values.pass_through_body_enabled) ||
