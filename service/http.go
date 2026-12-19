@@ -56,6 +56,7 @@ var blockedUpstreamHeaders = map[string]struct{}{
 	"x-new-api-version":      {},
 	"x-client-request-id":    {},
 	"x-upstream-request-id":  {},
+	"request-id":             {},
 	"x-served-by":            {},
 	"x-debug-tracking-id":    {},
 	"traceresponse":          {},
