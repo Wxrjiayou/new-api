@@ -129,13 +129,22 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		jsonData, sigRestore := claude.RestoreAWSClaudeSignatureIDs(jsonData)
 		if sigRestore.Seen() {
-			logger.LogInfo(c, common.LogText("claude signature restore: restored=%d rejected=%d passthrough=%d channel_id=%d",
-				sigRestore.Restored, sigRestore.Rejected, sigRestore.Passthrough, info.ChannelId))
+			logger.LogInfo(c, common.LogText("claude signature restore: restored=%d rejected=%d bound_rejected=%d passthrough=%d channel_id=%d",
+				sigRestore.Restored, sigRestore.Rejected, sigRestore.RejectedBound, sigRestore.Passthrough, info.ChannelId))
 		}
 		if sigRestore.RejectedPath != "" {
+			reason := ""
+			if sigRestore.RejectedIsBound {
+				reason = ". The block is bound to a different conversation"
+			}
 			return types.NewErrorWithStatusCode(
-				fmt.Errorf("%s: Invalid `signature` in `thinking` block", sigRestore.RejectedPath),
+				fmt.Errorf("%s: Invalid `signature` in `thinking` block%s", sigRestore.RejectedPath, reason),
 				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if info.ChannelSetting.OfficialClaudeSignature || info.ChannelSetting.AWSBClaudeSignature {
+			if digest := claude.SignaturePrefixDigest(jsonData, -1); len(digest) > 0 {
+				common.SetContextKey(c, constant.ContextKeyClaudeSigPrefixDigest, digest)
+			}
 		}
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -19,13 +20,15 @@ import (
 // before tagging existed, or an issued one whose bytes were tampered with
 // after leaving the gateway. To make the last case detectable, the issuer
 // embeds two 16-byte truncated HMAC-SHA256 tags in the random payload:
-// tag 1 covers the plaintext header, tag 2 covers the payload bytes between
-// the two tag slots. A single-byte edit anywhere in a parseable signature
-// invalidates at most one of the two tags, so a valid tag under either
-// domain proves gateway origin. A replayed signature that misses the
-// mapping but verifies under either tag is a tampered or expired issued
-// form and is rejected the way the official API rejects a signature it
-// cannot verify. Signatures without a valid tag keep passing through
+// tag 1 covers the plaintext header, tag 2 covers the random middle after
+// the binding slot (see claude_sig_binding.go). A single-byte edit anywhere
+// in a parseable signature invalidates at most one of the two tags, so a
+// valid tag under either domain proves gateway origin. A replayed signature
+// that misses the mapping but verifies under either tag is a tampered or
+// expired issued form and is rejected the way the official API rejects a
+// signature it cannot verify; a proven issued form whose binding slot does
+// not match the current conversation prefix is rejected even when the
+// mapping hits. Signatures without a valid tag keep passing through
 // untouched, preserving native replays, cross-channel migrations and
 // pre-tagging issued forms.
 
@@ -34,9 +37,11 @@ const (
 	originTag2Domain = "claude-sig-origin:v1:t2"
 	originTagLength  = 16
 	// originMinTaggedPayload is the smallest payload that carries both
-	// tags with at least sixteen random bytes between them.
-	originMinTaggedPayload = 2*originTagLength + 16
+	// origin tags, the binding slot and at least sixteen random bytes.
+	originMinTaggedPayload = 2*originTagLength + originBindLength + 16
 )
+
+var zeroBindSlot [originBindLength]byte
 
 var originTaggingWarnOnce sync.Once
 
@@ -67,10 +72,12 @@ func originTag(domain string, secret, message []byte) []byte {
 
 // buildOriginPayload returns the payload bytes for one issued signature.
 // With a configured key and a large enough payload it is
-// tag1 || random || tag2, where tag1 covers the plaintext header and tag2
-// covers the random middle; otherwise it is pure random bytes, leaving the
-// signature untagged and its replays lenient.
-func buildOriginPayload(header []byte, payloadLen int) []byte {
+// tag1 || bind || random || tag2, where tag1 covers the plaintext header,
+// tag2 covers the random middle, and bind is the HMAC of the conversation
+// prefix digest (all-zero when binding is disabled or no digest is
+// available). Otherwise it is pure random bytes, leaving the signature
+// untagged and its replays lenient.
+func buildOriginPayload(header []byte, payloadLen int, bindDigest []byte) []byte {
 	secrets := sigOriginSecrets()
 	if len(secrets) == 0 {
 		originTaggingWarnOnce.Do(func() {
@@ -81,50 +88,82 @@ func buildOriginPayload(header []byte, payloadLen int) []byte {
 	if payloadLen < originMinTaggedPayload {
 		return randBytes(payloadLen)
 	}
-	middle := randBytes(payloadLen - 2*originTagLength)
+	bind := make([]byte, originBindLength)
+	if sigPrefixBindingEnabled() && len(bindDigest) > 0 {
+		copy(bind, originTag(originBindDomain, secrets[0], bindDigest))
+	}
+	middle := randBytes(payloadLen - 2*originTagLength - originBindLength)
 	payload := make([]byte, 0, payloadLen)
 	payload = append(payload, originTag(originTag1Domain, secrets[0], header)...)
+	payload = append(payload, bind...)
 	payload = append(payload, middle...)
 	payload = append(payload, originTag(originTag2Domain, secrets[0], middle)...)
 	return payload
 }
 
-// sigOrigin classifies a replayed thinking signature that missed the Redis
-// mapping.
-type sigOrigin int
+// sigOriginVerdict classifies a replayed thinking signature by gateway
+// origin and conversation binding.
+type sigOriginVerdict int
 
 const (
-	// sigOriginUnknown is any signature without a valid origin tag:
-	// native, foreign, pre-tagging or unparseable. It passes through.
-	sigOriginUnknown sigOrigin = iota
-	// sigOriginIssued proves this gateway issued the signature. Without a
-	// mapping it is tampered or expired and must be rejected.
-	sigOriginIssued
+	// sigOriginNotOurs is any signature without a valid origin tag:
+	// native, foreign, pre-tagging or unparseable. It passes through when
+	// the Redis mapping misses.
+	sigOriginNotOurs sigOriginVerdict = iota
+	// sigOriginOurs proves this gateway issued the signature and carries
+	// no checkable binding (zero slot, or binding enforcement disabled).
+	sigOriginOurs
+	// sigOriginOursBound proves gateway origin and the replay's
+	// conversation prefix matches the issuance prefix.
+	sigOriginOursBound
+	// sigOriginOursUnbound proves gateway origin but the prefix binding
+	// does not match: the signature is replayed under a modified
+	// conversation and must be rejected even when the mapping hits.
+	sigOriginOursUnbound
 )
 
-// classifySignatureOrigin reports whether a signature was issued by this
-// gateway under any configured key.
-func classifySignatureOrigin(sig string) sigOrigin {
+// verifyIssuedOrigin classifies a replayed signature under any configured
+// key. prefixDigest is invoked lazily, only for a proven issued form that
+// carries a binding slot.
+func verifyIssuedOrigin(sig string, prefixDigest func() []byte) sigOriginVerdict {
 	secrets := sigOriginSecrets()
 	if len(secrets) == 0 {
-		return sigOriginUnknown
+		return sigOriginNotOurs
 	}
 	raw, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
-		return sigOriginUnknown
+		return sigOriginNotOurs
 	}
 	parts, ok := parseSignatureParts(raw)
 	if !ok || parts.headerRaw == nil || parts.payloadEnd-parts.payloadStart < originMinTaggedPayload {
-		return sigOriginUnknown
+		return sigOriginNotOurs
 	}
 	tag1 := raw[parts.payloadStart : parts.payloadStart+originTagLength]
-	middle := raw[parts.payloadStart+originTagLength : parts.payloadEnd-originTagLength]
+	bind := raw[parts.payloadStart+originTagLength : parts.payloadStart+originTagLength+originBindLength]
+	middle := raw[parts.payloadStart+originTagLength+originBindLength : parts.payloadEnd-originTagLength]
 	tag2 := raw[parts.payloadEnd-originTagLength : parts.payloadEnd]
+	ours := false
 	for _, secret := range secrets {
 		if hmac.Equal(tag1, originTag(originTag1Domain, secret, parts.headerRaw)) ||
 			hmac.Equal(tag2, originTag(originTag2Domain, secret, middle)) {
-			return sigOriginIssued
+			ours = true
+			break
 		}
 	}
-	return sigOriginUnknown
+	if !ours {
+		return sigOriginNotOurs
+	}
+	if !sigPrefixBindingEnabled() || slices.Equal(bind, zeroBindSlot[:]) {
+		return sigOriginOurs
+	}
+	digest := prefixDigest()
+	if digest == nil {
+		return sigOriginOursUnbound
+	}
+	for _, secret := range secrets {
+		if hmac.Equal(bind, originTag(originBindDomain, secret, digest)) {
+			return sigOriginOursBound
+		}
+	}
+	return sigOriginOursUnbound
 }

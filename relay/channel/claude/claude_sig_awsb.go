@@ -458,10 +458,11 @@ func buildBedrockHeader(entry bedrockModelEntry, timestamp int64) ([]byte, bool)
 
 // issueSignature decodes the original, reads the table key and payload
 // length from it, and rebuilds the whole signature from fresh bytes: header
-// per the model entry, random 12/12/48-byte body fields, and a random
-// payload of the original length. ok is false whenever anything about the
-// input does not fit the expected shape.
-func issueSignature(sig string, now time.Time) (string, bool) {
+// per the model entry, random 12/12/48-byte body fields, and a payload of
+// the original length carrying the origin tags and the conversation prefix
+// binding. ok is false whenever anything about the input does not fit the
+// expected shape.
+func issueSignature(sig string, now time.Time, bindDigest []byte) (string, bool) {
 	raw, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
 		return "", false
@@ -482,7 +483,7 @@ func issueSignature(sig string, now time.Time) (string, bool) {
 	inner = appendLenDelim(inner, 2, randBytes(body2Length))
 	inner = appendLenDelim(inner, 3, randBytes(body3Length))
 	inner = appendLenDelim(inner, 4, randBytes(body4Length))
-	inner = appendLenDelim(inner, 5, buildOriginPayload(header, parts.payloadLen))
+	inner = appendLenDelim(inner, 5, buildOriginPayload(header, parts.payloadLen, bindDigest))
 	var out []byte
 	if entry.hasOuterF1 {
 		out = appendInt(nil, 1, entry.outerF1)
@@ -506,9 +507,11 @@ func sha256HexOf(value string) string {
 }
 
 // issueClaudeSignature aligns one thinking signature with the requested
-// profile and stores the mapping. The issued value replaces the original
-// only when the mapping write succeeded.
-func issueClaudeSignature(sig string, now time.Time, profile sigProfile) string {
+// profile and stores the mapping. bindDigest is the canonical conversation
+// prefix digest embedded in the issued form; nil leaves the binding slot
+// zero. The issued value replaces the original only when the mapping write
+// succeeded.
+func issueClaudeSignature(sig string, now time.Time, profile sigProfile, bindDigest []byte) string {
 	if sig == "" {
 		return sig
 	}
@@ -516,9 +519,9 @@ func issueClaudeSignature(sig string, now time.Time, profile sigProfile) string 
 	var ok bool
 	switch profile {
 	case sigProfileAWSB:
-		issued, ok = issueSignature(sig, now)
+		issued, ok = issueSignature(sig, now, bindDigest)
 	case sigProfileOfficial:
-		issued, ok = issueOfficialSignature(sig, now)
+		issued, ok = issueOfficialSignature(sig, now, bindDigest)
 	default:
 		return sig
 	}
@@ -533,11 +536,11 @@ func issueClaudeSignature(sig string, now time.Time, profile sigProfile) string 
 
 // issueClaudeBodySignatures rewrites the thinking signatures of a
 // non-streaming response body.
-func issueClaudeBodySignatures(data []byte, now time.Time, profile sigProfile) []byte {
+func issueClaudeBodySignatures(data []byte, now time.Time, profile sigProfile, bindDigest []byte) []byte {
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
 		if value.Get("type").String() == "thinking" && value.Get("signature").String() != "" {
 			sig := value.Get("signature").String()
-			if issued := issueClaudeSignature(sig, now, profile); issued != sig {
+			if issued := issueClaudeSignature(sig, now, profile, bindDigest); issued != sig {
 				data = setBytes(data, "content."+key.String()+".signature", issued)
 			}
 		}
@@ -548,26 +551,29 @@ func issueClaudeBodySignatures(data []byte, now time.Time, profile sigProfile) [
 
 // issueClaudeStreamSignature rewrites the signature of a signature_delta
 // event.
-func issueClaudeStreamSignature(data string, now time.Time, profile sigProfile) string {
+func issueClaudeStreamSignature(data string, now time.Time, profile sigProfile, bindDigest []byte) string {
 	if gjson.Get(data, "delta.type").String() != "signature_delta" {
 		return data
 	}
 	sig := gjson.Get(data, "delta.signature").String()
-	if issued := issueClaudeSignature(sig, now, profile); issued != sig {
+	if issued := issueClaudeSignature(sig, now, profile, bindDigest); issued != sig {
 		return setStr(data, "delta.signature", issued)
 	}
 	return data
 }
 
 // SigRestoreStats summarizes the decisions of one request-path restore
-// pass. RejectedPath is the body location of the first signature proven by
-// its origin tag to be a tampered or expired gateway-issued form; when it
+// pass. RejectedPath is the body location of the first rejected signature
+// and RejectedIsBound whether it was rejected for a conversation-prefix
+// binding mismatch (rather than being tampered or expired); when the path
 // is set the caller must refuse to forward the request.
 type SigRestoreStats struct {
-	Restored     int
-	Rejected     int
-	Passthrough  int
-	RejectedPath string
+	Restored        int
+	Rejected        int
+	RejectedBound   int
+	Passthrough     int
+	RejectedPath    string
+	RejectedIsBound bool
 }
 
 // Seen reports whether the request carried any replayed thinking signature.
@@ -577,18 +583,22 @@ func (s SigRestoreStats) Seen() bool {
 
 // restoreClaudeBodySignatureIDs swaps issued thinking signatures in a Claude
 // request body back to their originals. Each signature is looked up by the
-// hash of its base64 text and all lookups share one round trip. A signature
-// with no mapping is classified by its origin tag: a proven issued form is
-// tampered or expired and counted as rejected, anything else is left alone
-// so conversations that predate the feature keep working.
+// hash of its base64 text and all lookups share one round trip. Proven
+// issued forms are checked against the conversation prefix before the
+// mapping is consulted: a binding mismatch means the block is replayed
+// under a different conversation and is rejected even on a mapping hit, and
+// a matching form with no mapping is tampered or expired and rejected too.
+// Anything without a valid origin tag is left alone on a miss, so
+// conversations that predate the feature keep working.
 func restoreClaudeBodySignatureIDs(data []byte) ([]byte, SigRestoreStats) {
 	var stats SigRestoreStats
 	if len(data) == 0 {
 		return data, stats
 	}
 	type pending struct {
-		path string
-		sig  string
+		path   string
+		sig    string
+		msgIdx int
 	}
 	var signatures []pending
 	var keys []string
@@ -602,8 +612,9 @@ func restoreClaudeBodySignatureIDs(data []byte) ([]byte, SigRestoreStats) {
 				return true
 			}
 			signatures = append(signatures, pending{
-				path: "messages." + messageIndex.String() + ".content." + blockIndex.String(),
-				sig:  sig,
+				path:   "messages." + messageIndex.String() + ".content." + blockIndex.String(),
+				sig:    sig,
+				msgIdx: int(messageIndex.Int()),
 			})
 			keys = append(keys, sigAWSBKeyPrefix+sha256HexOf(sig))
 			return true
@@ -618,20 +629,47 @@ func restoreClaudeBodySignatureIDs(data []byte) ([]byte, SigRestoreStats) {
 		stats.Passthrough = len(signatures)
 		return data, stats
 	}
+	// Prefix digests are computed lazily, once per message index, and only
+	// for signatures proven to be issued forms carrying a binding.
+	digests := make(map[int][]byte, len(signatures))
+	prefixDigest := func(msgIdx int) []byte {
+		digest, ok := digests[msgIdx]
+		if !ok {
+			digest = SignaturePrefixDigest(data, msgIdx)
+			digests[msgIdx] = digest
+		}
+		return digest
+	}
+	reject := func(path string, bound bool) {
+		stats.Rejected++
+		if bound {
+			stats.RejectedBound++
+		}
+		if stats.RejectedPath == "" {
+			stats.RejectedPath = path
+			stats.RejectedIsBound = bound
+		}
+	}
 	for i, item := range signatures {
-		if i < len(originals) && originals[i] != "" {
-			data = setBytes(data, item.path+".signature", originals[i])
-			stats.Restored++
-			continue
-		}
-		if classifySignatureOrigin(item.sig) == sigOriginIssued {
-			stats.Rejected++
-			if stats.RejectedPath == "" {
-				stats.RejectedPath = item.path
+		hit := i < len(originals) && originals[i] != ""
+		switch verifyIssuedOrigin(item.sig, func() []byte { return prefixDigest(item.msgIdx) }) {
+		case sigOriginOursUnbound:
+			reject(item.path, true)
+		case sigOriginOurs, sigOriginOursBound:
+			if hit {
+				data = setBytes(data, item.path+".signature", originals[i])
+				stats.Restored++
+				continue
 			}
-			continue
+			reject(item.path, false)
+		default:
+			if hit {
+				data = setBytes(data, item.path+".signature", originals[i])
+				stats.Restored++
+				continue
+			}
+			stats.Passthrough++
 		}
-		stats.Passthrough++
 	}
 	return data, stats
 }
@@ -640,11 +678,11 @@ func restoreClaudeBodySignatureIDs(data []byte) ([]byte, SigRestoreStats) {
 // Claude request body to their originals. It is deliberately not gated on
 // the channel setting: a conversation may be replayed through a channel
 // that did not issue the signatures, and leaving the issued form in place
-// fails upstream verification. A signature that misses the mapping but
-// carries a valid origin tag is a tampered or expired issued form and is
-// reported through SigRestoreStats.RejectedPath for the caller to reject.
-// Without Redis no mappings exist, and the lookup would dereference a nil
-// client.
+// fails upstream verification. A proven issued form is rejected through
+// SigRestoreStats.RejectedPath when its conversation prefix binding does
+// not match the current request, or when it carries no mapping because it
+// was tampered with or expired. Without Redis no mappings exist, and the
+// lookup would dereference a nil client.
 func RestoreAWSClaudeSignatureIDs(data []byte) ([]byte, SigRestoreStats) {
 	if !common.RedisEnabled {
 		return data, SigRestoreStats{}

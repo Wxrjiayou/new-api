@@ -97,4 +97,10 @@ const (
 	ContextKeyTokenAuditParams ContextKey = "token_audit_params"
 	// ContextKeyTokenAuditSucceeded disambiguates token responses that exceed the audit buffer.
 	ContextKeyTokenAuditSucceeded ContextKey = "token_audit_succeeded"
+
+	// ContextKeyClaudeSigPrefixDigest holds the []byte canonical digest of the
+	// outbound request's conversation prefix, computed after signature restore.
+	// The Claude response path embeds it in issued thinking signatures so
+	// replays under a modified prefix can be rejected.
+	ContextKeyClaudeSigPrefixDigest ContextKey = "claude_sig_prefix_digest"
 )

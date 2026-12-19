@@ -101,10 +101,10 @@ func buildOfficialHeader(entry bedrockModelEntry, headerF5 []byte, timestamp int
 // issueOfficialSignature decodes the original, reads the table key, header
 // field 5 and payload length from it, and rebuilds the whole signature in
 // the official shape: header per the model entry with the copied field 5,
-// random 12/12/48-byte body fields, and a random payload of the original
-// length. ok is false whenever anything about the input does not fit the
-// expected shape.
-func issueOfficialSignature(sig string, now time.Time) (string, bool) {
+// random 12/12/48-byte body fields, and a payload of the original length
+// carrying the origin tags and the conversation prefix binding. ok is
+// false whenever anything about the input does not fit the expected shape.
+func issueOfficialSignature(sig string, now time.Time, bindDigest []byte) (string, bool) {
 	raw, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
 		return "", false
@@ -125,7 +125,7 @@ func issueOfficialSignature(sig string, now time.Time) (string, bool) {
 	inner = appendLenDelim(inner, 2, randBytes(body2Length))
 	inner = appendLenDelim(inner, 3, randBytes(body3Length))
 	inner = appendLenDelim(inner, 4, randBytes(body4Length))
-	inner = appendLenDelim(inner, 5, buildOriginPayload(header, parts.payloadLen))
+	inner = appendLenDelim(inner, 5, buildOriginPayload(header, parts.payloadLen, bindDigest))
 	out := appendLenDelim(nil, 2, inner)
 	out = appendInt(out, 3, 1)
 	return base64.StdEncoding.EncodeToString(out), true
