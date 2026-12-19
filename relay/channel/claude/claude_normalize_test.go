@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"net/http"
@@ -563,6 +564,9 @@ func TestAWSClaudeSignatureIssueAndRestore(t *testing.T) {
 			assert.Equal(t, tc.expectF6, header["f6"].text, "header field 6 mapped")
 			assert.Equal(t, 12, len(header["f11"].text), "field 11 is twelve digits")
 			assert.Equal(t, "thinking", header["f8"].text)
+			// The trimmed fixtures carry no field 21, so the issuer falls
+			// back to now; copying a real issuance time is covered by
+			// TestOfficialClaudeSignatureEdgeCases.
 			assert.EqualValues(t, 1797385408, header["f21"].varint)
 			switch tc.name {
 			case "sonnet-4-6":
@@ -590,7 +594,7 @@ func TestAWSClaudeSignatureIssueAndRestore(t *testing.T) {
 			assert.Equal(t, len(origInner["f5"].bytes), len(inner["f5"].bytes), "payload length kept")
 
 			// Restore path returns the exact original bytes.
-			restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+			restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
 			back := gjson.GetBytes(restored, "messages.0.content.0.signature").String()
 			assert.Equal(t, tc.fixture, back, "restore round-trips byte-for-byte")
 		})
@@ -638,7 +642,7 @@ func TestAWSClaudeSignaturePassthroughCases(t *testing.T) {
 	})
 
 	t.Run("restore miss keeps issued form", func(t *testing.T) {
-		restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"AQIDBA=="}]}]}`))
+		restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"AQIDBA=="}]}]}`))
 		assert.Equal(t, "AQIDBA==", gjson.GetBytes(restored, "messages.0.content.0.signature").String())
 	})
 
@@ -646,7 +650,7 @@ func TestAWSClaudeSignaturePassthroughCases(t *testing.T) {
 		prev := common.RedisEnabled
 		common.RedisEnabled = false
 		defer func() { common.RedisEnabled = prev }()
-		restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[]}`))
+		restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[]}`))
 		assert.JSONEq(t, `{"messages":[]}`, string(restored))
 	})
 }
@@ -663,7 +667,7 @@ func TestAWSClaudeSignatureStreamEvent(t *testing.T) {
 
 	issued := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"`+awsbFixtureOpus47+`"}}`, now, sigProfileAWSB)
 	require.NotEqual(t, awsbFixtureOpus47, issued)
-	restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + gjson.Get(issued, "delta.signature").String() + `"}]}]}`))
+	restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + gjson.Get(issued, "delta.signature").String() + `"}]}]}`))
 	assert.Equal(t, awsbFixtureOpus47, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
 
 	untouched := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`, now, sigProfileAWSB)
@@ -688,7 +692,7 @@ func TestAWSClaudeSignatureMultipleBlocks(t *testing.T) {
 	require.NotEqual(t, awsbFixtureOpus5, second)
 	require.NotEqual(t, first, second)
 
-	restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + first + `"},{"type":"thinking","signature":"` + second + `"}]}]}`))
+	restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + first + `"},{"type":"thinking","signature":"` + second + `"}]}]}`))
 	assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
 	assert.Equal(t, awsbFixtureOpus5, gjson.GetBytes(restored, "messages.0.content.1.signature").String())
 }
@@ -732,7 +736,7 @@ func TestAWSClaudeSignatureHandlerMount(t *testing.T) {
 				assert.EqualValues(t, 36, header["f1"].varint, "official mount issues the official header shape")
 			}
 			if tc.issued {
-				restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + sig + `"}]}]}`))
+				restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + sig + `"}]}]}`))
 				assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
 			}
 		})
@@ -788,6 +792,9 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 			require.Contains(t, header, "f19", "official header carries the model-name container")
 			f19 := walkProtoFields(t, header["f19"].bytes)
 			assert.Equal(t, tc.expectF6, string(f19[1].bytes), "field 19 repeats the model name")
+			// The trimmed fixtures carry no field 21, so the issuer falls
+			// back to now; copying a real issuance time is covered by
+			// TestOfficialClaudeSignatureEdgeCases.
 			assert.EqualValues(t, 1797385408, header["f21"].varint)
 			for _, absent := range []string{"f14", "f15", "f17", "f22", "f24", "f27"} {
 				assert.NotContains(t, header, absent, "official header omits "+absent)
@@ -811,7 +818,7 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 			}
 
 			// Restore path returns the exact original bytes.
-			restored := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+			restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
 			back := gjson.GetBytes(restored, "messages.0.content.0.signature").String()
 			assert.Equal(t, tc.fixture, back, "restore round-trips byte-for-byte")
 		})
@@ -857,6 +864,42 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 		assert.Equal(t, sig, issueClaudeSignature(sig, now, sigProfileOfficial))
 	})
 
+	t.Run("field 21 copies plausible original and falls back otherwise", func(t *testing.T) {
+		build := func(f21 *int64) string {
+			header := appendInt(nil, 1, 20)
+			header = appendInt(header, 3, 2)
+			header = appendString(header, 6, "claude-opus-4-7")
+			header = appendString(header, 8, "thinking")
+			if f21 != nil {
+				header = appendInt(header, 21, uint64(*f21))
+			}
+			inner := appendLenDelim(nil, 1, header)
+			inner = appendLenDelim(inner, 2, []byte{1, 2, 3, 4})
+			inner = appendLenDelim(inner, 3, []byte{5, 6, 7, 8})
+			inner = appendLenDelim(inner, 4, []byte{9, 10, 11, 12})
+			inner = appendLenDelim(inner, 5, []byte{13, 14, 15, 16})
+			raw := appendLenDelim(nil, 2, inner)
+			raw = appendInt(raw, 3, 1)
+			return base64.StdEncoding.EncodeToString(raw)
+		}
+		issuedF21Of := func(sig string) uint64 {
+			t.Helper()
+			issued := issueClaudeSignature(sig, now, sigProfileOfficial)
+			require.NotEqual(t, sig, issued)
+			raw, err := base64.StdEncoding.DecodeString(issued)
+			require.NoError(t, err)
+			header := walkSignatureHeader(t, walkSignatureInner(t, walkSignatureTop(t, raw)["f2"].bytes)["f1"].bytes)
+			return header["f21"].varint
+		}
+		plausible := now.Unix() - 42
+		assert.EqualValues(t, plausible, issuedF21Of(build(&plausible)), "plausible original issuance time is copied")
+		assert.EqualValues(t, now.Unix(), issuedF21Of(build(nil)), "missing field 21 falls back to now")
+		future := now.Unix() + 86400
+		assert.EqualValues(t, now.Unix(), issuedF21Of(build(&future)), "far-future field 21 falls back to now")
+		stale := now.Unix() - 86400*30
+		assert.EqualValues(t, now.Unix(), issuedF21Of(build(&stale)), "far-past field 21 falls back to now")
+	})
+
 	t.Run("store failure keeps original", func(t *testing.T) {
 		failing := &awsbFailingStore{}
 		sigAWSBSave = failing.save
@@ -893,5 +936,153 @@ func TestSignatureProfileSelection(t *testing.T) {
 	t.Run("nil info", func(t *testing.T) {
 		common.RedisEnabled = true
 		assert.Equal(t, sigProfileNone, signatureProfile(nil))
+	})
+}
+
+// flipSignatureByte flips one low bit of the decoded signature at offset
+// and re-encodes it, mirroring the third-party verifier's tamper probes.
+func flipSignatureByte(t *testing.T, sig string, offset int) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(sig)
+	require.NoError(t, err)
+	require.Less(t, offset, len(raw))
+	raw[offset] ^= 0x01
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+// thinkingReplayBody builds a Claude request body replaying the given
+// signatures as assistant thinking blocks. Base64 text is JSON-safe, so the
+// signatures are inlined without escaping.
+func thinkingReplayBody(sigs ...string) []byte {
+	var sb strings.Builder
+	sb.WriteString(`{"messages":[{"role":"assistant","content":[`)
+	for i, s := range sigs {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(`{"type":"thinking","thinking":"","signature":"` + s + `"}`)
+	}
+	sb.WriteString(`]}]}`)
+	return []byte(sb.String())
+}
+
+// TestClaudeSignatureOriginTagRejection covers the gateway origin tags
+// embedded in issued signatures: with a configured secret, a replayed
+// issued form that misses the Redis mapping is rejected whenever either tag
+// still verifies (a single-byte edit invalidates at most one tag), while
+// native signatures, unparseable bytes and untagged forms keep passing
+// through untouched.
+func TestClaudeSignatureOriginTagRejection(t *testing.T) {
+	now := time.Unix(1797385408, 0)
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+
+	for _, tc := range []struct {
+		name    string
+		profile sigProfile
+	}{
+		{"awsb", sigProfileAWSB},
+		{"official", sigProfileOfficial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "origin-test-secret")
+			issued := issueClaudeSignature(awsbFixtureSonnet46, now, tc.profile)
+			require.NotEqual(t, awsbFixtureSonnet46, issued)
+			raw, err := base64.StdEncoding.DecodeString(issued)
+			require.NoError(t, err)
+			parts, ok := parseSignatureParts(raw)
+			require.True(t, ok)
+			headerStart := bytes.Index(raw, parts.headerRaw)
+			require.NotEqual(t, -1, headerStart)
+			tag2Start := parts.payloadEnd - originTagLength
+			mid := parts.payloadStart + originTagLength + (tag2Start-parts.payloadStart-originTagLength)/2
+
+			t.Run("intact issued form still restores", func(t *testing.T) {
+				restored, stats := RestoreAWSClaudeSignatureIDs(thinkingReplayBody(issued))
+				assert.Equal(t, 1, stats.Restored)
+				assert.Zero(t, stats.Rejected)
+				assert.Empty(t, stats.RejectedPath)
+				assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+			})
+
+			for _, flip := range []struct {
+				name   string
+				offset int
+			}{
+				{"payload middle", mid},
+				{"tag2 slot", tag2Start + 3},
+				{"tag1 slot", parts.payloadStart + 3},
+				{"header model name", headerStart + bytes.Index(parts.headerRaw, []byte("claude-sonnet-4-6"))},
+				{"header last byte", headerStart + len(parts.headerRaw) - 1},
+			} {
+				t.Run("tampered "+flip.name+" rejected", func(t *testing.T) {
+					tampered := flipSignatureByte(t, issued, flip.offset)
+					restored, stats := RestoreAWSClaudeSignatureIDs(thinkingReplayBody(tampered))
+					assert.Equal(t, 1, stats.Rejected)
+					assert.Equal(t, "messages.0.content.0", stats.RejectedPath)
+					assert.Equal(t, tampered, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "rejected body is not modified")
+				})
+			}
+
+			t.Run("unparseable outer byte passes through", func(t *testing.T) {
+				broken := flipSignatureByte(t, issued, 0)
+				restored, stats := RestoreAWSClaudeSignatureIDs(thinkingReplayBody(broken))
+				assert.Zero(t, stats.Rejected)
+				assert.Equal(t, 1, stats.Passthrough)
+				assert.Equal(t, broken, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+			})
+		})
+	}
+
+	t.Run("native signature passes through", func(t *testing.T) {
+		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "origin-test-secret")
+		restored, stats := RestoreAWSClaudeSignatureIDs(thinkingReplayBody(awsbFixtureSonnet46))
+		assert.Zero(t, stats.Rejected)
+		assert.Equal(t, 1, stats.Passthrough)
+		assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+	})
+
+	t.Run("expired issued form rejected with first path reported", func(t *testing.T) {
+		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "origin-test-secret")
+		issued := issueClaudeSignature(awsbFixtureSonnet46, now, sigProfileOfficial)
+		require.NotEqual(t, awsbFixtureSonnet46, issued)
+		sigAWSBLoad = awsbTestStore{}.load
+		defer func() { sigAWSBLoad = store.load }()
+		restored, stats := RestoreAWSClaudeSignatureIDs(thinkingReplayBody(awsbFixtureOpus47, issued))
+		assert.Equal(t, 1, stats.Passthrough, "native block passes through")
+		assert.Equal(t, 1, stats.Rejected)
+		assert.Equal(t, "messages.0.content.1", stats.RejectedPath)
+		assert.Equal(t, issued, gjson.GetBytes(restored, "messages.0.content.1.signature").String())
+	})
+
+	t.Run("without secret issued forms stay untagged and lenient", func(t *testing.T) {
+		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "")
+		issued := issueClaudeSignature(awsbFixtureOpus47, now, sigProfileAWSB)
+		require.NotEqual(t, awsbFixtureOpus47, issued)
+		raw, err := base64.StdEncoding.DecodeString(issued)
+		require.NoError(t, err)
+		parts, ok := parseSignatureParts(raw)
+		require.True(t, ok)
+		tampered := flipSignatureByte(t, issued, parts.payloadStart+originTagLength+1)
+		restored, stats := RestoreAWSClaudeSignatureIDs(thinkingReplayBody(tampered))
+		assert.Zero(t, stats.Rejected)
+		assert.Equal(t, 1, stats.Passthrough)
+		assert.Equal(t, tampered, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+	})
+
+	t.Run("rotated secret still recognizes old tags", func(t *testing.T) {
+		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "rot-old")
+		issued := issueClaudeSignature(awsbFixtureSonnet46, now, sigProfileOfficial)
+		require.NotEqual(t, awsbFixtureSonnet46, issued)
+		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "rot-new, rot-old")
+		sigAWSBLoad = awsbTestStore{}.load
+		defer func() { sigAWSBLoad = store.load }()
+		_, stats := RestoreAWSClaudeSignatureIDs(thinkingReplayBody(issued))
+		assert.Equal(t, 1, stats.Rejected)
 	})
 }

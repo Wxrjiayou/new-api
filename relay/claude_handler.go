@@ -127,7 +127,16 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
 			return newAPIError
 		}
-		jsonData = claude.RestoreAWSClaudeSignatureIDs(jsonData)
+		jsonData, sigRestore := claude.RestoreAWSClaudeSignatureIDs(jsonData)
+		if sigRestore.Seen() {
+			logger.LogInfo(c, common.LogText("claude signature restore: restored=%d rejected=%d passthrough=%d channel_id=%d",
+				sigRestore.Restored, sigRestore.Rejected, sigRestore.Passthrough, info.ChannelId))
+		}
+		if sigRestore.RejectedPath != "" {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("%s: Invalid `signature` in `thinking` block", sigRestore.RejectedPath),
+				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)

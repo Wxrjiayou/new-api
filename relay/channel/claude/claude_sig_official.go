@@ -78,7 +78,7 @@ func newSignatureUUID() (string, bool) {
 // buildOfficialHeader assembles the plaintext header for one issued
 // signature in the official shape. Fields are emitted in ascending
 // field-number order, matching the observed capture.
-func buildOfficialHeader(entry bedrockModelEntry, headerF5 []byte, now int64) ([]byte, bool) {
+func buildOfficialHeader(entry bedrockModelEntry, headerF5 []byte, timestamp int64) ([]byte, bool) {
 	id, ok := newSignatureUUID()
 	if !ok {
 		return nil, false
@@ -94,7 +94,7 @@ func buildOfficialHeader(entry bedrockModelEntry, headerF5 []byte, now int64) ([
 	header = appendString(header, 8, "thinking")
 	header = appendString(header, 11, id)
 	header = appendLenDelim(header, 19, appendString(nil, 1, entry.wireF6))
-	header = appendInt(header, 21, uint64(now))
+	header = appendInt(header, 21, uint64(timestamp))
 	return header, true
 }
 
@@ -117,7 +117,7 @@ func issueOfficialSignature(sig string, now time.Time) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	header, ok := buildOfficialHeader(entry, parts.headerF5, now.Unix())
+	header, ok := buildOfficialHeader(entry, parts.headerF5, issuedF21(parts, now))
 	if !ok {
 		return "", false
 	}
@@ -125,7 +125,7 @@ func issueOfficialSignature(sig string, now time.Time) (string, bool) {
 	inner = appendLenDelim(inner, 2, randBytes(body2Length))
 	inner = appendLenDelim(inner, 3, randBytes(body3Length))
 	inner = appendLenDelim(inner, 4, randBytes(body4Length))
-	inner = appendLenDelim(inner, 5, randBytes(parts.payloadLen))
+	inner = appendLenDelim(inner, 5, buildOriginPayload(header, parts.payloadLen))
 	out := appendLenDelim(nil, 2, inner)
 	out = appendInt(out, 3, 1)
 	return base64.StdEncoding.EncodeToString(out), true

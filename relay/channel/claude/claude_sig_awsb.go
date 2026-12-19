@@ -93,17 +93,25 @@ func randBytes(n int) []byte {
 // signatureParts holds the values the issuers need from an incoming
 // signature: the plaintext model name in header field 6 (the table lookup
 // key), the header's field 5 bytes when present (copied by the official
-// issuer), and the length of the ciphertext payload in field 5 of f2 (so
-// the issued signature keeps the observable size profile of the turn).
+// issuer), the header's field 21 issuance timestamp when present (copied
+// by both issuers), and the length of the ciphertext payload in field 5 of
+// f2 (so the issued signature keeps the observable size profile of the
+// turn). The raw header bytes and the absolute payload offsets back the
+// origin tag check on the replay path.
 type signatureParts struct {
-	headerF6     string
-	headerF5     []byte
-	headerF5Seen bool
-	payloadLen   int
-	outerF1      uint64
-	hasOuterF1   bool
-	headerF6Seen bool
-	payloadSeen  bool
+	headerF6      string
+	headerF5      []byte
+	headerF5Seen  bool
+	headerF21     uint64
+	headerF21Seen bool
+	headerRaw     []byte
+	payloadLen    int
+	payloadStart  int
+	payloadEnd    int
+	outerF1       uint64
+	hasOuterF1    bool
+	headerF6Seen  bool
+	payloadSeen   bool
 }
 
 // parseSignatureParts walks the protobuf wire format without materializing
@@ -140,7 +148,7 @@ func parseSignatureParts(raw []byte) (signatureParts, bool) {
 			start := pos + n
 			if fieldNum == 2 && !outerF2Seen {
 				outerF2Seen = true
-				if !parseOuterF2(raw[start:start+int(length)], &parts) {
+				if !parseOuterF2(raw[start:start+int(length)], start, &parts) {
 					return parts, false
 				}
 			}
@@ -168,7 +176,10 @@ func parseLeadingVarint(b []byte) uint64 {
 	return v
 }
 
-func parseOuterF2(data []byte, parts *signatureParts) bool {
+// parseOuterF2 walks the inner message carried in outer field 2. base is
+// the absolute offset of data inside the decoded signature, used to record
+// the payload position for the origin tag check.
+func parseOuterF2(data []byte, base int, parts *signatureParts) bool {
 	pos := 0
 	f1Seen := false
 	for pos < len(data) {
@@ -194,12 +205,15 @@ func parseOuterF2(data []byte, parts *signatureParts) bool {
 			switch {
 			case fieldNum == 1 && !f1Seen:
 				f1Seen = true
+				parts.headerRaw = data[start : start+int(length)]
 				if !parseHeader(data[start:start+int(length)], parts) {
 					return false
 				}
 			case fieldNum == 5 && !parts.payloadSeen:
 				parts.payloadSeen = true
 				parts.payloadLen = int(length)
+				parts.payloadStart = base + start
+				parts.payloadEnd = base + start + int(length)
 			}
 			pos = start + int(length)
 		case 1:
@@ -230,6 +244,10 @@ func parseHeader(data []byte, parts *signatureParts) bool {
 			_, n := binary.Uvarint(data[pos:])
 			if n <= 0 {
 				return false
+			}
+			if fieldNum == 21 && !parts.headerF21Seen {
+				parts.headerF21Seen = true
+				parts.headerF21 = parseLeadingVarint(data[pos:])
 			}
 			pos += n
 		case 2:
@@ -375,11 +393,34 @@ func appendInt(dst []byte, fieldNum uint64, value uint64) []byte {
 	return appendVarint(dst, value)
 }
 
+// issuedF21 bounds how far the original signature's field 21 may deviate
+// from the gateway clock before it is treated as anomalous. A genuine
+// issuance timestamp trails the gateway clock by seconds to minutes.
+const (
+	f21CopyFutureTolerance = 5 * time.Minute
+	f21CopyPastTolerance   = time.Hour
+)
+
+// issuedF21 returns the field 21 value for one issued signature: the
+// original signature's issuance timestamp when present and plausible, so
+// the issued form carries the real upstream issuance moment instead of the
+// gateway's response-completion time; otherwise the current time.
+func issuedF21(parts signatureParts, now time.Time) int64 {
+	if !parts.headerF21Seen {
+		return now.Unix()
+	}
+	delta := now.Unix() - int64(parts.headerF21)
+	if delta < -int64(f21CopyFutureTolerance/time.Second) || delta > int64(f21CopyPastTolerance/time.Second) {
+		return now.Unix()
+	}
+	return int64(parts.headerF21)
+}
+
 // buildBedrockHeader assembles the plaintext header for one issued
 // signature: the shared base fields, the per-model table fields, a fresh
-// twelve-digit field 11 and the current timestamp in field 21. Fields are
+// twelve-digit field 11 and the issuance timestamp in field 21. Fields are
 // emitted in ascending field-number order, matching the observed captures.
-func buildBedrockHeader(entry bedrockModelEntry, now int64) ([]byte, bool) {
+func buildBedrockHeader(entry bedrockModelEntry, timestamp int64) ([]byte, bool) {
 	id, ok := newSignatureID12()
 	if !ok {
 		return nil, false
@@ -402,7 +443,7 @@ func buildBedrockHeader(entry bedrockModelEntry, now int64) ([]byte, bool) {
 	if entry.field14 != nil {
 		header = appendInt(header, 17, 1)
 	}
-	header = appendInt(header, 21, uint64(now))
+	header = appendInt(header, 21, uint64(timestamp))
 	if entry.field14 != nil {
 		header = appendInt(header, 22, 2)
 	}
@@ -433,7 +474,7 @@ func issueSignature(sig string, now time.Time) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	header, ok := buildBedrockHeader(entry, now.Unix())
+	header, ok := buildBedrockHeader(entry, issuedF21(parts, now))
 	if !ok {
 		return "", false
 	}
@@ -441,7 +482,7 @@ func issueSignature(sig string, now time.Time) (string, bool) {
 	inner = appendLenDelim(inner, 2, randBytes(body2Length))
 	inner = appendLenDelim(inner, 3, randBytes(body3Length))
 	inner = appendLenDelim(inner, 4, randBytes(body4Length))
-	inner = appendLenDelim(inner, 5, randBytes(parts.payloadLen))
+	inner = appendLenDelim(inner, 5, buildOriginPayload(header, parts.payloadLen))
 	var out []byte
 	if entry.hasOuterF1 {
 		out = appendInt(nil, 1, entry.outerF1)
@@ -518,14 +559,32 @@ func issueClaudeStreamSignature(data string, now time.Time, profile sigProfile) 
 	return data
 }
 
+// SigRestoreStats summarizes the decisions of one request-path restore
+// pass. RejectedPath is the body location of the first signature proven by
+// its origin tag to be a tampered or expired gateway-issued form; when it
+// is set the caller must refuse to forward the request.
+type SigRestoreStats struct {
+	Restored     int
+	Rejected     int
+	Passthrough  int
+	RejectedPath string
+}
+
+// Seen reports whether the request carried any replayed thinking signature.
+func (s SigRestoreStats) Seen() bool {
+	return s.Restored+s.Rejected+s.Passthrough > 0
+}
+
 // restoreClaudeBodySignatureIDs swaps issued thinking signatures in a Claude
 // request body back to their originals. Each signature is looked up by the
-// hash of its base64 text, so no parsing happens on the request path. A
-// signature with no mapping is left alone, so conversations that predate the
-// feature keep working. All lookups share one round trip.
-func restoreClaudeBodySignatureIDs(data []byte) []byte {
+// hash of its base64 text and all lookups share one round trip. A signature
+// with no mapping is classified by its origin tag: a proven issued form is
+// tampered or expired and counted as rejected, anything else is left alone
+// so conversations that predate the feature keep working.
+func restoreClaudeBodySignatureIDs(data []byte) ([]byte, SigRestoreStats) {
+	var stats SigRestoreStats
 	if len(data) == 0 {
-		return data
+		return data, stats
 	}
 	type pending struct {
 		path string
@@ -543,7 +602,7 @@ func restoreClaudeBodySignatureIDs(data []byte) []byte {
 				return true
 			}
 			signatures = append(signatures, pending{
-				path: "messages." + messageIndex.String() + ".content." + blockIndex.String() + ".signature",
+				path: "messages." + messageIndex.String() + ".content." + blockIndex.String(),
 				sig:  sig,
 			})
 			keys = append(keys, sigAWSBKeyPrefix+sha256HexOf(sig))
@@ -552,30 +611,43 @@ func restoreClaudeBodySignatureIDs(data []byte) []byte {
 		return true
 	})
 	if len(signatures) == 0 {
-		return data
+		return data, stats
 	}
 	originals, err := sigAWSBLoad(keys)
 	if err != nil {
-		return data
+		stats.Passthrough = len(signatures)
+		return data, stats
 	}
 	for i, item := range signatures {
-		if i >= len(originals) || originals[i] == "" {
+		if i < len(originals) && originals[i] != "" {
+			data = setBytes(data, item.path+".signature", originals[i])
+			stats.Restored++
 			continue
 		}
-		data = setBytes(data, item.path, originals[i])
+		if classifySignatureOrigin(item.sig) == sigOriginIssued {
+			stats.Rejected++
+			if stats.RejectedPath == "" {
+				stats.RejectedPath = item.path
+			}
+			continue
+		}
+		stats.Passthrough++
 	}
-	return data
+	return data, stats
 }
 
 // RestoreAWSClaudeSignatureIDs restores issued thinking signatures in a
 // Claude request body to their originals. It is deliberately not gated on
 // the channel setting: a conversation may be replayed through a channel
 // that did not issue the signatures, and leaving the issued form in place
-// fails upstream verification. Without Redis no mappings exist, and the
-// lookup would dereference a nil client.
-func RestoreAWSClaudeSignatureIDs(data []byte) []byte {
+// fails upstream verification. A signature that misses the mapping but
+// carries a valid origin tag is a tampered or expired issued form and is
+// reported through SigRestoreStats.RejectedPath for the caller to reject.
+// Without Redis no mappings exist, and the lookup would dereference a nil
+// client.
+func RestoreAWSClaudeSignatureIDs(data []byte) ([]byte, SigRestoreStats) {
 	if !common.RedisEnabled {
-		return data
+		return data, SigRestoreStats{}
 	}
 	return restoreClaudeBodySignatureIDs(data)
 }
