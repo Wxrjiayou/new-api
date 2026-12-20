@@ -124,6 +124,24 @@
 
 **边界**：真实 A 的跨会话复用网关仍无法裁决（无私钥可验），透传由上游决定；管理员中途修改渠道 SystemPrompt 注入或换到注入不同的渠道会让旧 B 判为换会话（出站前缀确实变了）；origin-v1 布局（无 bind 槽）签发的存量 B 若跨版本升级回传，其原 middle 前 16 字节会被当作非零 bind 槽而误判 bound——origin-v1 未部署过，实际无此存量。
 
+## 五点六、追加修复二则（2026-12-21）
+
+**复测新发现两条**，均已在 `feat/dev-awsb` 修复：
+
+### A. usage.cache_creation 嵌套明细被剥（检测 S3_nested_cache_creation 软失败）
+
+直连 `coo复签` A/B 实测：上游响应**始终携带**嵌套明细（写入时 `{5m:3843, 1h:0}`，读命中时为零值明细），而经 5000 网关后嵌套消失——剥除来自归一化路径（`shouldNormalizeBody` 门控，即该渠道实际开着 `normalize_claude_body` 或 `force_claude_format` 之一；删除本身是历史提交 `fd0f740b7` 误判 cache_creation 为 Max 特有字段所致，官方 API 在平铺计数 >0 时本就带嵌套）。
+
+修复：`claude_normalize.go` 新增 `normalizeCacheCreationUsage`，非流式 body、流式 message_start / message_delta 三处由"删除"改为"对齐官方形态"——嵌套存在则重建为官方两键（保留上游 5m/1h 真值、缺哪半按平铺推导、丢弃非官方键）；嵌套缺失且平铺 >0 则合成 `{5m: 平铺, 1h: 0}`（总额真、拆分估，仅在省略明细的上游触发；计费在归一化之前从原始 DTO 解析，不受影响）；平铺 =0 维持删除。新增 `TestNormalizeClaudeCacheCreationShape` 6 用例。
+
+### B. 官转签名头 f6/f19 写入了 Bedrock 内部代号（O5 签名模型一致性 inconclusive）
+
+官转签发器复用了模型表 `entry.wireF6`：opus-5→`claude-honey`、sonnet-5→`claude-saffron`、opus-4-8→`claude-quince`。检测方规则里"代号 f6"本身就是 Bedrock 指纹，出现在一方形态头部自相矛盾且不做一致性比对。
+
+修复：`claude_sig_official.go` 的 `buildOfficialHeader` 增加 `model` 参数，f6 与 f19.f1 改用原签头部的公开模型名（`parts.headerF6`，即表键）；AWSB profile 保留代号（那正是其伪装目的）。official 往返测试 opus-5 期望值同步改为 `claude-opus-5`。
+
+验证：`go test ./relay/channel/claude/ ./model/` 全绿；`relay/channel` 包 `TestUpstreamGetBody_HTTP2*` 为既有 flaky（干净树上 5 连跑同样失败一次，与本次改动无关）。
+
 ## 六、已知边界（不在本次范围）
 
 - 上游本身宽松的事实不变：网关拒绝只覆盖"我们的 B"，真实 A 的篡改仍由上游裁决（讨论纪要建议的"排查转发目标"仍需运营侧确认）；
