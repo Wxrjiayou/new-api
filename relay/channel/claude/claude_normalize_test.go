@@ -41,6 +41,77 @@ func TestNormalizeClaudeBody_Full(t *testing.T) {
 	assert.Equal(t, "standard", gjson.GetBytes(result, "usage.service_tier").String())
 }
 
+// TestNormalizeClaudeCacheCreationShape pins the official usage shape: a
+// positive flat cache_creation_input_tokens always ships with the nested
+// cache_creation breakdown carrying exactly the two official keys, across
+// the non-streaming body and the two streaming events that report usage.
+func TestNormalizeClaudeCacheCreationShape(t *testing.T) {
+	tests := []struct {
+		name     string
+		event    string
+		input    string
+		wantJSON string
+	}{
+		{
+			name:     "body synthesizes breakdown from flat total",
+			event:    "body",
+			input:    `{"usage":{"input_tokens":10,"cache_creation_input_tokens":4243,"output_tokens":4}}`,
+			wantJSON: `{"ephemeral_5m_input_tokens":4243,"ephemeral_1h_input_tokens":0}`,
+		},
+		{
+			name:     "body keeps a full upstream split",
+			event:    "body",
+			input:    `{"usage":{"cache_creation_input_tokens":4243,"cache_creation":{"ephemeral_5m_input_tokens":4000,"ephemeral_1h_input_tokens":243}}}`,
+			wantJSON: `{"ephemeral_5m_input_tokens":4000,"ephemeral_1h_input_tokens":243}`,
+		},
+		{
+			name:     "body drops non-official keys and derives the missing half",
+			event:    "body",
+			input:    `{"usage":{"cache_creation_input_tokens":4243,"cache_creation":{"ephemeral_1h_input_tokens":243,"ephemeral_12h_input_tokens":99}}}`,
+			wantJSON: `{"ephemeral_5m_input_tokens":4000,"ephemeral_1h_input_tokens":243}`,
+		},
+		{
+			name:  "body with a zero flat counter drops the nested object",
+			event: "body",
+			input: `{"usage":{"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}}`,
+		},
+		{
+			name:     "message_start synthesizes under message.usage",
+			event:    "message_start",
+			input:    `{"type":"message_start","message":{"usage":{"cache_creation_input_tokens":1024,"output_tokens":0}}}`,
+			wantJSON: `{"ephemeral_5m_input_tokens":1024,"ephemeral_1h_input_tokens":0}`,
+		},
+		{
+			name:     "message_delta synthesizes under usage",
+			event:    "message_delta",
+			input:    `{"type":"message_delta","usage":{"cache_creation_input_tokens":2000,"output_tokens":9}}`,
+			wantJSON: `{"ephemeral_5m_input_tokens":2000,"ephemeral_1h_input_tokens":0}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out string
+			usagePath := "usage"
+			if tc.event == "body" {
+				out = string(normalizeClaudeBody([]byte(tc.input), true))
+			} else {
+				out = normalizeClaudeStreamEvent(tc.input, tc.event, true)
+				if tc.event == "message_start" {
+					usagePath = "message.usage"
+				}
+			}
+			got := gjson.Get(out, usagePath+".cache_creation")
+			if tc.wantJSON == "" {
+				require.False(t, got.Exists(), "nested cache_creation must be absent")
+				return
+			}
+			require.True(t, got.Exists(), "nested cache_creation must exist")
+			assert.JSONEq(t, tc.wantJSON, got.Raw)
+			assert.Equal(t, 2, len(got.Map()), "exactly the two official keys")
+		})
+	}
+}
+
 func TestNormalizeClaudeBody_AlreadyOfficial(t *testing.T) {
 	input := `{"model":"claude-sonnet-4-6","id":"msg_abc","type":"message","container":null,"usage":{"input_tokens":8,"output_tokens":16,"service_tier":"standard","inference_geo":"global"}}`
 
@@ -758,7 +829,7 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 	}{
 		{"sonnet-4-6", awsbFixtureSonnet46, "claude-sonnet-4-6", 0},
 		{"opus-4-7", awsbFixtureOpus47, "claude-opus-4-7", 0},
-		{"opus-5", awsbFixtureOpus5, "claude-honey", 1},
+		{"opus-5", awsbFixtureOpus5, "claude-opus-5", 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -77,8 +77,13 @@ func newSignatureUUID() (string, bool) {
 
 // buildOfficialHeader assembles the plaintext header for one issued
 // signature in the official shape. Fields are emitted in ascending
-// field-number order, matching the observed capture.
-func buildOfficialHeader(entry bedrockModelEntry, headerF5 []byte, timestamp int64) ([]byte, bool) {
+// field-number order, matching the observed capture. model is the original
+// signature's field 6 text - the public model name the table is keyed by.
+// First-party signatures name the public model, so the Bedrock-internal
+// codenames carried by entry.wireF6 (claude-honey, claude-saffron, ...) are
+// deliberately not reused here: a codename inside a first-party-shaped
+// header is the Bedrock fingerprint this disguise exists to avoid.
+func buildOfficialHeader(entry bedrockModelEntry, model string, headerF5 []byte, timestamp int64) ([]byte, bool) {
 	id, ok := newSignatureUUID()
 	if !ok {
 		return nil, false
@@ -89,11 +94,11 @@ func buildOfficialHeader(entry bedrockModelEntry, headerF5 []byte, timestamp int
 	if headerF5 != nil {
 		header = appendLenDelim(header, 5, headerF5)
 	}
-	header = appendString(header, 6, entry.wireF6)
+	header = appendString(header, 6, model)
 	header = appendInt(header, 7, entry.headerF7)
 	header = appendString(header, 8, "thinking")
 	header = appendString(header, 11, id)
-	header = appendLenDelim(header, 19, appendString(nil, 1, entry.wireF6))
+	header = appendLenDelim(header, 19, appendString(nil, 1, model))
 	header = appendInt(header, 21, uint64(timestamp))
 	return header, true
 }
@@ -117,7 +122,7 @@ func issueOfficialSignature(sig string, now time.Time, bindDigest []byte) (strin
 	if !ok {
 		return "", false
 	}
-	header, ok := buildOfficialHeader(entry, parts.headerF5, issuedF21(parts, now))
+	header, ok := buildOfficialHeader(entry, parts.headerF6, parts.headerF5, issuedF21(parts, now))
 	if !ok {
 		return "", false
 	}

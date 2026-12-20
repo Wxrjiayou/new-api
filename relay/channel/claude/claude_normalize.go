@@ -338,11 +338,48 @@ func stripClaudeStreamUpstreamReqID(data string) string {
 	return deleteStr(data, "message.req_id")
 }
 
+// normalizeCacheCreationUsage aligns the usage object with the official
+// Messages API shape: whenever the flat cache_creation_input_tokens is
+// positive, usage also carries the nested cache_creation breakdown with the
+// two official keys. An existing nested object is rebuilt to exactly those
+// keys (non-official extras drop out, a missing half of the split derives
+// from the flat total); a missing nested object synthesizes the full amount
+// as the five-minute cache. A non-positive flat counter keeps dropping the
+// nested object, matching what the official usage reports for that turn.
+func normalizeCacheCreationUsage(data []byte, usagePath string) []byte {
+	flat := gjson.GetBytes(data, usagePath+".cache_creation_input_tokens")
+	nested := gjson.GetBytes(data, usagePath+".cache_creation")
+	if !nested.Exists() {
+		if flat.Exists() && flat.Int() > 0 {
+			return setBytes(data, usagePath+".cache_creation", map[string]int64{
+				"ephemeral_5m_input_tokens": flat.Int(),
+				"ephemeral_1h_input_tokens": 0,
+			})
+		}
+		return data
+	}
+	if !flat.Exists() || flat.Int() <= 0 {
+		return deleteBytes(data, usagePath+".cache_creation")
+	}
+	five, one := nested.Get("ephemeral_5m_input_tokens"), nested.Get("ephemeral_1h_input_tokens")
+	fiveValue, oneValue := five.Int(), one.Int()
+	switch {
+	case !five.Exists() && !one.Exists():
+		fiveValue, oneValue = flat.Int(), 0
+	case !five.Exists():
+		fiveValue = max(flat.Int()-oneValue, 0)
+	}
+	return setBytes(data, usagePath+".cache_creation", map[string]int64{
+		"ephemeral_5m_input_tokens": fiveValue,
+		"ephemeral_1h_input_tokens": oneValue,
+	})
+}
+
 // normalizeClaudeBody normalizes a non-streaming Claude response body to match
 // official API format: removes Max-specific fields, adds official-only fields.
 func normalizeClaudeBody(data []byte, preserveSignature bool) []byte {
 	data = deleteBytes(data, "usage.iterations")
-	data = deleteBytes(data, "usage.cache_creation")
+	data = normalizeCacheCreationUsage(data, "usage")
 	data = deleteBytes(data, "context_management")
 	data = deleteBytes(data, "input_transformations")
 	data = deleteBytes(data, "diagnostics")
@@ -373,7 +410,7 @@ func normalizeClaudeStreamEvent(data string, eventType string, preserveSignature
 	switch eventType {
 	case "message_start":
 		data = deleteStr(data, "message.context_management")
-		data = deleteStr(data, "message.usage.cache_creation")
+		data = string(normalizeCacheCreationUsage([]byte(data), "message.usage"))
 		data = deleteStr(data, "message.input_transformations")
 		data = deleteStr(data, "message.diagnostics")
 		data = deleteStr(data, "message.stop_details")
@@ -386,7 +423,7 @@ func normalizeClaudeStreamEvent(data string, eventType string, preserveSignature
 	case "message_delta":
 		data = deleteStr(data, "context_management")
 		data = deleteStr(data, "usage.iterations")
-		data = deleteStr(data, "usage.cache_creation")
+		data = string(normalizeCacheCreationUsage([]byte(data), "usage"))
 		data = deleteStr(data, "delta.stop_details")
 		if !gjson.Get(data, "delta.container").Exists() {
 			data = setStr(data, "delta.container", nil)
