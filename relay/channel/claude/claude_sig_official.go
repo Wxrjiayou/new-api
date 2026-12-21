@@ -1,9 +1,7 @@
 package claude
 
 import (
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,13 +13,15 @@ import (
 //
 // The gateway issues freshly generated thinking signatures whose plaintext
 // header matches the official-API-observed shape: header field 1 is 36,
-// there is no field 2, field 11 is a random UUID v4, the model name is
-// repeated inside a field 19 container, and the Bedrock-only fields (14,
-// 15, 17, 22, 24, 27) are absent. Field 5 has no per-model constant in the
-// official capture, so it is copied from the original signature's header
-// when present. Like the AWSB issuer, the body fields and payload are
-// random bytes sized to the original, and the mapping is stored under the
-// hash of the issued form so the request path can restore the original.
+// there is no field 2, field 11 carries the fixed organization UUID (real
+// first-party accounts keep it byte-identical across signatures), the
+// model name is repeated inside a field 19 container, and the Bedrock-only
+// fields (14, 15, 17, 22, 24, 27) are absent. Field 5 has no per-model
+// constant in the official capture, so it is copied from the original
+// signature's header when present. Like the AWSB issuer, the body fields
+// and payload are random bytes sized to the original, and the mapping is
+// stored under the hash of the issued form so the request path can restore
+// the original.
 
 // sigProfile selects the issued signature shape for a channel.
 type sigProfile int
@@ -53,27 +53,15 @@ func signatureProfile(info *relaycommon.RelayInfo) sigProfile {
 	}
 }
 
-// newSignatureUUID returns a random lowercase UUID v4. The version and
-// variant bits match the UUID captured in the official signature sample.
-func newSignatureUUID() (string, bool) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", false
-	}
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	dst := make([]byte, 36)
-	hex.Encode(dst[0:8], b[0:4])
-	dst[8] = '-'
-	hex.Encode(dst[9:13], b[4:6])
-	dst[13] = '-'
-	hex.Encode(dst[14:18], b[6:8])
-	dst[18] = '-'
-	hex.Encode(dst[19:23], b[8:10])
-	dst[23] = '-'
-	hex.Encode(dst[24:36], b[10:16])
-	return string(dst), true
-}
+// officialSignatureOrgUUID is the identity written into issued header
+// field 11. Genuine first-party signatures carry the issuing organization's
+// UUID there, byte-identical across every signature of one account (the
+// viper3 captures show a single value across fifteen models); a per-
+// signature random value there is a gateway fingerprint, so the issuer
+// keeps this constant. It is a syntactically valid UUID v4, and being a
+// single constant, all official-shape signatures share it until a
+// per-upstream-key derivation replaces it.
+const officialSignatureOrgUUID = "e7b3c94d-2a61-4f8b-95dc-40c8a6b21f7e"
 
 // buildOfficialHeader assembles the plaintext header for one issued
 // signature in the official shape. Fields are emitted in ascending
@@ -83,11 +71,7 @@ func newSignatureUUID() (string, bool) {
 // codenames carried by entry.wireF6 (claude-honey, claude-saffron, ...) are
 // deliberately not reused here: a codename inside a first-party-shaped
 // header is the Bedrock fingerprint this disguise exists to avoid.
-func buildOfficialHeader(entry bedrockModelEntry, model string, headerF5 []byte, timestamp int64) ([]byte, bool) {
-	id, ok := newSignatureUUID()
-	if !ok {
-		return nil, false
-	}
+func buildOfficialHeader(entry bedrockModelEntry, model string, headerF5 []byte, timestamp int64) []byte {
 	var header []byte
 	header = appendInt(header, 1, 36)
 	header = appendInt(header, 3, 2)
@@ -97,10 +81,10 @@ func buildOfficialHeader(entry bedrockModelEntry, model string, headerF5 []byte,
 	header = appendString(header, 6, model)
 	header = appendInt(header, 7, entry.headerF7)
 	header = appendString(header, 8, "thinking")
-	header = appendString(header, 11, id)
+	header = appendString(header, 11, officialSignatureOrgUUID)
 	header = appendLenDelim(header, 19, appendString(nil, 1, model))
 	header = appendInt(header, 21, uint64(timestamp))
-	return header, true
+	return header
 }
 
 // officialCompactModels lists the models whose upstream signatures arrive
@@ -152,10 +136,7 @@ func issueOfficialSignature(sig, model string, now time.Time, bindDigest []byte)
 		}
 		entry = bedrockModelEntry{headerF7: f7}
 	}
-	header, ok := buildOfficialHeader(entry, model, parts.headerF5, issuedF21(parts, now))
-	if !ok {
-		return "", false
-	}
+	header := buildOfficialHeader(entry, model, parts.headerF5, issuedF21(parts, now))
 	inner := appendLenDelim(nil, 1, header)
 	inner = appendLenDelim(inner, 2, randBytes(body2Length))
 	inner = appendLenDelim(inner, 3, randBytes(body3Length))
