@@ -92,12 +92,14 @@ func randBytes(n int) []byte {
 
 // signatureParts holds the values the issuers need from an incoming
 // signature: the plaintext model name in header field 6 (the table lookup
-// key), the header's field 5 bytes when present (copied by the official
-// issuer), the header's field 21 issuance timestamp when present (copied
-// by both issuers), and the length of the ciphertext payload in field 5 of
-// f2 (so the issued signature keeps the observable size profile of the
-// turn). The raw header bytes and the absolute payload offsets back the
-// origin tag check on the replay path.
+// key, absent on compact headers such as the 5-5 series and the fable
+// models, which the official issuer gates on the channel's upstream model
+// instead), the header's field 5 bytes when present (copied by the
+// official issuer), the header's field 21 issuance timestamp when present
+// (copied by both issuers), and the length of the ciphertext payload in
+// field 5 of f2 (so the issued signature keeps the observable size profile
+// of the turn). The raw header bytes and the absolute payload offsets back
+// the origin tag check on the replay path.
 type signatureParts struct {
 	headerF6      string
 	headerF5      []byte
@@ -164,7 +166,9 @@ func parseSignatureParts(raw []byte) (signatureParts, bool) {
 			return parts, false
 		}
 	}
-	if !parts.headerF6Seen || !parts.payloadSeen {
+	// Header field 6 may be absent (compact headers); each issuer applies
+	// its own model gate after the parse.
+	if !parts.payloadSeen {
 		return parts, false
 	}
 	return parts, true
@@ -507,11 +511,13 @@ func sha256HexOf(value string) string {
 }
 
 // issueClaudeSignature aligns one thinking signature with the requested
-// profile and stores the mapping. bindDigest is the canonical conversation
-// prefix digest embedded in the issued form; nil leaves the binding slot
-// zero. The issued value replaces the original only when the mapping write
-// succeeded.
-func issueClaudeSignature(sig string, now time.Time, profile sigProfile, bindDigest []byte) string {
+// profile and stores the mapping. model is the channel's upstream model
+// name, used by the official issuer to gate and name signatures whose
+// original header is compact (no field 6). bindDigest is the canonical
+// conversation prefix digest embedded in the issued form; nil leaves the
+// binding slot zero. The issued value replaces the original only when the
+// mapping write succeeded.
+func issueClaudeSignature(sig, model string, now time.Time, profile sigProfile, bindDigest []byte) string {
 	if sig == "" {
 		return sig
 	}
@@ -521,7 +527,7 @@ func issueClaudeSignature(sig string, now time.Time, profile sigProfile, bindDig
 	case sigProfileAWSB:
 		issued, ok = issueSignature(sig, now, bindDigest)
 	case sigProfileOfficial:
-		issued, ok = issueOfficialSignature(sig, now, bindDigest)
+		issued, ok = issueOfficialSignature(sig, model, now, bindDigest)
 	default:
 		return sig
 	}
@@ -536,11 +542,11 @@ func issueClaudeSignature(sig string, now time.Time, profile sigProfile, bindDig
 
 // issueClaudeBodySignatures rewrites the thinking signatures of a
 // non-streaming response body.
-func issueClaudeBodySignatures(data []byte, now time.Time, profile sigProfile, bindDigest []byte) []byte {
+func issueClaudeBodySignatures(data []byte, model string, now time.Time, profile sigProfile, bindDigest []byte) []byte {
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
 		if value.Get("type").String() == "thinking" && value.Get("signature").String() != "" {
 			sig := value.Get("signature").String()
-			if issued := issueClaudeSignature(sig, now, profile, bindDigest); issued != sig {
+			if issued := issueClaudeSignature(sig, model, now, profile, bindDigest); issued != sig {
 				data = setBytes(data, "content."+key.String()+".signature", issued)
 			}
 		}
@@ -551,12 +557,12 @@ func issueClaudeBodySignatures(data []byte, now time.Time, profile sigProfile, b
 
 // issueClaudeStreamSignature rewrites the signature of a signature_delta
 // event.
-func issueClaudeStreamSignature(data string, now time.Time, profile sigProfile, bindDigest []byte) string {
+func issueClaudeStreamSignature(data, model string, now time.Time, profile sigProfile, bindDigest []byte) string {
 	if gjson.Get(data, "delta.type").String() != "signature_delta" {
 		return data
 	}
 	sig := gjson.Get(data, "delta.signature").String()
-	if issued := issueClaudeSignature(sig, now, profile, bindDigest); issued != sig {
+	if issued := issueClaudeSignature(sig, model, now, profile, bindDigest); issued != sig {
 		return setStr(data, "delta.signature", issued)
 	}
 	return data

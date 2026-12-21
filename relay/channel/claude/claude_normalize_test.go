@@ -616,7 +616,7 @@ func TestAWSClaudeSignatureIssueAndRestore(t *testing.T) {
 				sigAWSBLoad = common.RedisMGet
 			}()
 
-			issued := issueClaudeSignature(tc.fixture, now, sigProfileAWSB, nil)
+			issued := issueClaudeSignature(tc.fixture, "", now, sigProfileAWSB, nil)
 			require.NotEqual(t, tc.fixture, issued, "signature should be issued")
 
 			raw, err := base64.StdEncoding.DecodeString(issued)
@@ -691,7 +691,7 @@ func TestAWSClaudeSignaturePassthroughCases(t *testing.T) {
 		{"unknown model name", "CgIKAhoDCAE="},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.sig, issueClaudeSignature(tc.sig, now, sigProfileAWSB, nil))
+			assert.Equal(t, tc.sig, issueClaudeSignature(tc.sig, "", now, sigProfileAWSB, nil))
 		})
 	}
 
@@ -700,14 +700,14 @@ func TestAWSClaudeSignaturePassthroughCases(t *testing.T) {
 		// with body fields 2/3/4/5 and outer f3.
 		raw := []byte{0x12, 0x1c, 0x0a, 0x0c, 0x08, 0x14, 0x10, 0x01, 0x18, 0x02, 0x38, 0x01, 0x42, 0x08, 't', 'h', 'i', 'n', 'k', 'i', 'n', 'g', 0x12, 0x04, 1, 2, 3, 4, 0x12, 0x04, 5, 6, 7, 8, 0x18, 0x01}
 		sig := base64.StdEncoding.EncodeToString(raw)
-		assert.Equal(t, sig, issueClaudeSignature(sig, now, sigProfileAWSB, nil))
+		assert.Equal(t, sig, issueClaudeSignature(sig, "", now, sigProfileAWSB, nil))
 	})
 
 	t.Run("store failure keeps original", func(t *testing.T) {
 		failing := &awsbFailingStore{}
 		sigAWSBSave = failing.save
 		defer func() { sigAWSBSave = store.save }()
-		issued := issueClaudeSignature(awsbFixtureOpus47, now, sigProfileAWSB, nil)
+		issued := issueClaudeSignature(awsbFixtureOpus47, "", now, sigProfileAWSB, nil)
 		assert.Equal(t, awsbFixtureOpus47, issued)
 		assert.Equal(t, 1, failing.writes)
 	})
@@ -736,12 +736,12 @@ func TestAWSClaudeSignatureStreamEvent(t *testing.T) {
 	}()
 	now := time.Unix(1797385408, 0)
 
-	issued := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"`+awsbFixtureOpus47+`"}}`, now, sigProfileAWSB, nil)
+	issued := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"`+awsbFixtureOpus47+`"}}`, "", now, sigProfileAWSB, nil)
 	require.NotEqual(t, awsbFixtureOpus47, issued)
 	restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"content":[{"type":"thinking","signature":"` + gjson.Get(issued, "delta.signature").String() + `"}]}]}`))
 	assert.Equal(t, awsbFixtureOpus47, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
 
-	untouched := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`, now, sigProfileAWSB, nil)
+	untouched := issueClaudeStreamSignature(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`, "", now, sigProfileAWSB, nil)
 	assert.JSONEq(t, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`, untouched)
 }
 
@@ -756,7 +756,7 @@ func TestAWSClaudeSignatureMultipleBlocks(t *testing.T) {
 	now := time.Unix(1797385408, 0)
 
 	body := []byte(`{"content":[{"type":"thinking","signature":"` + awsbFixtureSonnet46 + `"},{"type":"text","text":"hi"},{"type":"thinking","signature":"` + awsbFixtureOpus5 + `"}]}`)
-	issued := issueClaudeBodySignatures(body, now, sigProfileAWSB, nil)
+	issued := issueClaudeBodySignatures(body, "", now, sigProfileAWSB, nil)
 	first := gjson.GetBytes(issued, "content.0.signature").String()
 	second := gjson.GetBytes(issued, "content.2.signature").String()
 	require.NotEqual(t, awsbFixtureSonnet46, first)
@@ -841,7 +841,7 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 				sigAWSBLoad = common.RedisMGet
 			}()
 
-			issued := issueClaudeSignature(tc.fixture, now, sigProfileOfficial, nil)
+			issued := issueClaudeSignature(tc.fixture, "", now, sigProfileOfficial, nil)
 			require.NotEqual(t, tc.fixture, issued, "signature should be issued")
 
 			raw, err := base64.StdEncoding.DecodeString(issued)
@@ -921,7 +921,7 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 		raw := appendLenDelim(nil, 2, inner)
 		raw = appendInt(raw, 3, 1)
 		sig := base64.StdEncoding.EncodeToString(raw)
-		issued := issueClaudeSignature(sig, now, sigProfileOfficial, nil)
+		issued := issueClaudeSignature(sig, "", now, sigProfileOfficial, nil)
 		require.NotEqual(t, sig, issued)
 		dec, err := base64.StdEncoding.DecodeString(issued)
 		require.NoError(t, err)
@@ -932,7 +932,7 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 
 	t.Run("unknown model name passes through", func(t *testing.T) {
 		sig := "CgIKAhoDCAE="
-		assert.Equal(t, sig, issueClaudeSignature(sig, now, sigProfileOfficial, nil))
+		assert.Equal(t, sig, issueClaudeSignature(sig, "", now, sigProfileOfficial, nil))
 	})
 
 	t.Run("field 21 copies plausible original and falls back otherwise", func(t *testing.T) {
@@ -955,7 +955,7 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 		}
 		issuedF21Of := func(sig string) uint64 {
 			t.Helper()
-			issued := issueClaudeSignature(sig, now, sigProfileOfficial, nil)
+			issued := issueClaudeSignature(sig, "", now, sigProfileOfficial, nil)
 			require.NotEqual(t, sig, issued)
 			raw, err := base64.StdEncoding.DecodeString(issued)
 			require.NoError(t, err)
@@ -975,9 +975,87 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 		failing := &awsbFailingStore{}
 		sigAWSBSave = failing.save
 		defer func() { sigAWSBSave = store.save }()
-		issued := issueClaudeSignature(awsbFixtureOpus47, now, sigProfileOfficial, nil)
+		issued := issueClaudeSignature(awsbFixtureOpus47, "", now, sigProfileOfficial, nil)
 		assert.Equal(t, awsbFixtureOpus47, issued)
 		assert.Equal(t, 1, failing.writes)
+	})
+}
+
+// TestOfficialClaudeSignatureCompactModels covers the 5-5 series and the
+// fable models: their upstream signatures carry a compact header (fields
+// 1/3/7/8, no field 6) and arrive with a top-level field 1. On the
+// official profile the issuer rebuilds them in the full official shape
+// keyed by the channel's upstream model; the AWSB profile and unlisted
+// models keep passing them through.
+func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
+	now := time.Unix(1797385408, 0)
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+
+	// A capture-shaped compact signature: outer field 1 = 4, header
+	// f1=20/f3=2/f7=1/f8=thinking, body fields 12/12/48 and a 96-byte
+	// payload.
+	header := appendInt(nil, 1, 20)
+	header = appendInt(header, 3, 2)
+	header = appendInt(header, 7, 1)
+	header = appendString(header, 8, "thinking")
+	inner := appendLenDelim(nil, 1, header)
+	inner = appendLenDelim(inner, 2, randBytes(12))
+	inner = appendLenDelim(inner, 3, randBytes(12))
+	inner = appendLenDelim(inner, 4, randBytes(48))
+	inner = appendLenDelim(inner, 5, randBytes(96))
+	raw := appendInt(nil, 1, 4)
+	raw = appendLenDelim(raw, 2, inner)
+	raw = appendInt(raw, 3, 1)
+	sig := base64.StdEncoding.EncodeToString(raw)
+
+	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"} {
+		t.Run("official issues "+model, func(t *testing.T) {
+			issued := issueClaudeSignature(sig, model, now, sigProfileOfficial, nil)
+			require.NotEqual(t, sig, issued, "listed compact model is issued")
+
+			dec, err := base64.StdEncoding.DecodeString(issued)
+			require.NoError(t, err)
+			top := walkSignatureTop(t, dec)
+			assert.NotContains(t, top, "f1", "official shape has no top-level field 1")
+			innerF := walkSignatureInner(t, top["f2"].bytes)
+			issuedHeader := walkSignatureHeader(t, innerF["f1"].bytes)
+			assert.EqualValues(t, 36, issuedHeader["f1"].varint, "compact header field 1 becomes 36")
+			assert.NotContains(t, issuedHeader, "f2")
+			assert.Equal(t, model, issuedHeader["f6"].text, "field 6 names the upstream model")
+			assert.EqualValues(t, 1, issuedHeader["f7"].varint)
+			assert.Equal(t, "thinking", issuedHeader["f8"].text)
+			assert.Regexp(t, `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, issuedHeader["f11"].text)
+			require.Contains(t, issuedHeader, "f19")
+			f19 := walkProtoFields(t, issuedHeader["f19"].bytes)
+			assert.Equal(t, model, string(f19[1].bytes), "field 19 repeats the model name")
+			assert.EqualValues(t, now.Unix(), issuedHeader["f21"].varint, "no original field 21 falls back to now")
+			for _, absent := range []string{"f5", "f14", "f15", "f17", "f22", "f24", "f27"} {
+				assert.NotContains(t, issuedHeader, absent, "compact originals issue without "+absent)
+			}
+			// Size profile is preserved per field.
+			origInner := walkSignatureInner(t, walkSignatureTop(t, raw)["f2"].bytes)
+			for _, fname := range []string{"f2", "f3", "f4", "f5"} {
+				assert.Equal(t, len(origInner[fname].bytes), len(innerF[fname].bytes), "body field length kept")
+			}
+
+			restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+			assert.Equal(t, sig, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
+		})
+	}
+
+	t.Run("awsb profile passes compact through", func(t *testing.T) {
+		assert.Equal(t, sig, issueClaudeSignature(sig, "claude-opus-5-5", now, sigProfileAWSB, nil))
+	})
+
+	t.Run("unlisted model passes through", func(t *testing.T) {
+		assert.Equal(t, sig, issueClaudeSignature(sig, "claude-mystery-9", now, sigProfileOfficial, nil))
+		assert.Equal(t, sig, issueClaudeSignature(sig, "", now, sigProfileOfficial, nil))
 	})
 }
 
@@ -1062,7 +1140,7 @@ func TestClaudeSignatureOriginTagRejection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "origin-test-secret")
-			issued := issueClaudeSignature(awsbFixtureSonnet46, now, tc.profile, nil)
+			issued := issueClaudeSignature(awsbFixtureSonnet46, "", now, tc.profile, nil)
 			require.NotEqual(t, awsbFixtureSonnet46, issued)
 			raw, err := base64.StdEncoding.DecodeString(issued)
 			require.NoError(t, err)
@@ -1122,7 +1200,7 @@ func TestClaudeSignatureOriginTagRejection(t *testing.T) {
 
 	t.Run("expired issued form rejected with first path reported", func(t *testing.T) {
 		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "origin-test-secret")
-		issued := issueClaudeSignature(awsbFixtureSonnet46, now, sigProfileOfficial, nil)
+		issued := issueClaudeSignature(awsbFixtureSonnet46, "", now, sigProfileOfficial, nil)
 		require.NotEqual(t, awsbFixtureSonnet46, issued)
 		sigAWSBLoad = awsbTestStore{}.load
 		defer func() { sigAWSBLoad = store.load }()
@@ -1135,7 +1213,7 @@ func TestClaudeSignatureOriginTagRejection(t *testing.T) {
 
 	t.Run("without secret issued forms stay untagged and lenient", func(t *testing.T) {
 		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "")
-		issued := issueClaudeSignature(awsbFixtureOpus47, now, sigProfileAWSB, nil)
+		issued := issueClaudeSignature(awsbFixtureOpus47, "", now, sigProfileAWSB, nil)
 		require.NotEqual(t, awsbFixtureOpus47, issued)
 		raw, err := base64.StdEncoding.DecodeString(issued)
 		require.NoError(t, err)
@@ -1150,7 +1228,7 @@ func TestClaudeSignatureOriginTagRejection(t *testing.T) {
 
 	t.Run("rotated secret still recognizes old tags", func(t *testing.T) {
 		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "rot-old")
-		issued := issueClaudeSignature(awsbFixtureSonnet46, now, sigProfileOfficial, nil)
+		issued := issueClaudeSignature(awsbFixtureSonnet46, "", now, sigProfileOfficial, nil)
 		require.NotEqual(t, awsbFixtureSonnet46, issued)
 		t.Setenv("CLAUDE_SIG_ORIGIN_SECRET", "rot-new, rot-old")
 		sigAWSBLoad = awsbTestStore{}.load
@@ -1181,7 +1259,7 @@ func TestClaudeSignaturePrefixBinding(t *testing.T) {
 	issueRequest := []byte(`{"system":"You are careful.","tools":[{"name":"calc"}],"max_tokens":999,"messages":[{"role":"user","content":[{"type":"text","text":"` + firstUser + `","cache_control":{"type":"ephemeral"}}]}]}`)
 	digest := SignaturePrefixDigest(issueRequest, -1)
 	require.Len(t, digest, 32)
-	issued := issueClaudeSignature(awsbFixtureSonnet46, now, sigProfileOfficial, digest)
+	issued := issueClaudeSignature(awsbFixtureSonnet46, "", now, sigProfileOfficial, digest)
 	require.NotEqual(t, awsbFixtureSonnet46, issued)
 
 	// replay builds a continuation whose representation is noisy: block-form
@@ -1220,7 +1298,7 @@ func TestClaudeSignaturePrefixBinding(t *testing.T) {
 		prefixDigest := SignaturePrefixDigest(replayWithOld("Zm9ybS1vbmU=", issued), 2)
 		assert.Equal(t, prefixDigest, SignaturePrefixDigest(replayWithOld("Zm9ybS10d28=", issued), 2),
 			"the excluded signature field must not change the prefix digest")
-		bound := issueClaudeSignature(awsbFixtureOpus47, now, sigProfileOfficial, prefixDigest)
+		bound := issueClaudeSignature(awsbFixtureOpus47, "", now, sigProfileOfficial, prefixDigest)
 		require.NotEqual(t, awsbFixtureOpus47, bound)
 		for _, old := range []string{"Zm9ybS1vbmU=", "Zm9ybS10d28="} {
 			restored, stats := RestoreAWSClaudeSignatureIDs(replayWithOld(old, bound))
@@ -1240,10 +1318,10 @@ func TestClaudeSignaturePrefixBinding(t *testing.T) {
 	})
 
 	t.Run("binding disabled or missing digest keeps replays lenient", func(t *testing.T) {
-		plain := issueClaudeSignature(awsbFixtureOpus47, now, sigProfileOfficial, nil)
+		plain := issueClaudeSignature(awsbFixtureOpus47, "", now, sigProfileOfficial, nil)
 		require.NotEqual(t, awsbFixtureOpus47, plain)
 		t.Setenv("CLAUDE_SIG_PREFIX_BINDING", "false")
-		unbound := issueClaudeSignature(awsbFixtureSonnet46, now, sigProfileOfficial, digest)
+		unbound := issueClaudeSignature(awsbFixtureSonnet46, "", now, sigProfileOfficial, digest)
 		require.NotEqual(t, awsbFixtureSonnet46, unbound)
 		for _, tc := range []struct {
 			name string

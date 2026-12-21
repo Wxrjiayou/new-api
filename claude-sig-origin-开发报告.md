@@ -142,6 +142,19 @@
 
 验证：`go test ./relay/channel/claude/ ./model/` 全绿；`relay/channel` 包 `TestUpstreamGetBody_HTTP2*` 为既有 flaky（干净树上 5 连跑同样失败一次，与本次改动无关）。
 
+## 五点七、追加开发三：compact 头部模型纳入官转签发（2026-12-21）
+
+**动机**（探测记录 `146.71.99.90-thinking-signatures.md`）：官转开关渠道上，`claude-opus-5-5`/`sonnet-5-5`/`haiku-5-5`/`fable-5-1`/`fable-5-2` 五个模型的上游签名是 compact 头部（外层 f1=4，头部仅 f1=19或20、f3、f7=1、f8，**无 f6**）。`parseSignatureParts` 旧门槛要求头部必须带 f6，这五个模型直接解析失败 → 原样透传，客户端看到的是「官转形态（compact）」，与已签发模型的 f1=36 全量形态不一致。
+
+**改动口径**：只影响官转开关渠道；签发器复用现有 `buildOfficialHeader`，f5 不造假（原件没有则签发件也没有）、f21 走既有回退（`now`）。AWSB 渠道对这五个模型维持透传（无 Bedrock 参照代号，不查询白名单）。
+
+**实现**：
+- `claude_sig_awsb.go`：解析门槛放宽为只要求 payload（f6 缺失交由各签发器自行裁决）；`issueClaudeSignature`/`issueClaudeBodySignatures`/`issueClaudeStreamSignature`/`issueOfficialSignature` 增 `model` 参数，两个挂载点传 `info.UpstreamModelName`（流式路径 message_start 已覆盖为上游声明名）。
+- `claude_sig_official.go`：新增 `officialCompactModels`（五个模型 → 头部 f7，捕获值均为 1）。`issueOfficialSignature` 分叉：原件带 f6 → 现行按表签发；f6 缺失 → 白名单命中才签发，f6/f19 写渠道上游模型名。
+- 兼容性：放宽解析后，第三方 compact 签名在还原路径会进入 tag 校验但双 tag 必然无效 → 照旧透传；AWSB 签发查空串表键不命中 → 照旧透传。签发件回传命中 Redis 映射还原真 A，origin tag 与 prefix bind 语义不变。
+
+**验证**：`gofmt` / `go build ./...` 干净；`go test ./relay/... ./model/ -count=1` 全绿；新增 `TestOfficialClaudeSignatureCompactModels`（五模型 × f1=36/f6/f11-UUID/f19/无f5/尺寸剖面/字节级还原 + AWSB 透传 + 白名单外透传）。
+
 ## 六、已知边界（不在本次范围）
 
 - 上游本身宽松的事实不变：网关拒绝只覆盖"我们的 B"，真实 A 的篡改仍由上游裁决（讨论纪要建议的"排查转发目标"仍需运营侧确认）；

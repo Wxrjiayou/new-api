@@ -103,13 +103,34 @@ func buildOfficialHeader(entry bedrockModelEntry, model string, headerF5 []byte,
 	return header, true
 }
 
+// officialCompactModels lists the models whose upstream signatures arrive
+// with a compact plaintext header - fields 1, 3, 7 and 8 only, with no
+// field 6 to key the model table: the 5-5 series and the fable models, per
+// the 146.71.99.90 captures. On an official-switch channel their
+// signatures are issued like every table model (header field 1 becomes
+// 36), with the model name taken from the channel's upstream model and the
+// map value as the header field 7 observed in the captures. The AWSB
+// issuer never consults this map: there are no Bedrock reference captures
+// for these models, so AWSB channels keep passing their signatures
+// through untouched.
+var officialCompactModels = map[string]uint64{
+	"claude-opus-5-5":   1,
+	"claude-sonnet-5-5": 1,
+	"claude-haiku-5-5":  1,
+	"claude-fable-5-1":  1,
+	"claude-fable-5-2":  1,
+}
+
 // issueOfficialSignature decodes the original, reads the table key, header
 // field 5 and payload length from it, and rebuilds the whole signature in
 // the official shape: header per the model entry with the copied field 5,
 // random 12/12/48-byte body fields, and a payload of the original length
-// carrying the origin tags and the conversation prefix binding. ok is
-// false whenever anything about the input does not fit the expected shape.
-func issueOfficialSignature(sig string, now time.Time, bindDigest []byte) (string, bool) {
+// carrying the origin tags and the conversation prefix binding. When the
+// original header is compact (no field 6), the signature is issued only if
+// model is an officialCompactModels entry, and that name becomes the
+// header's field 6. ok is false whenever anything about the input does not
+// fit the expected shape.
+func issueOfficialSignature(sig, model string, now time.Time, bindDigest []byte) (string, bool) {
 	raw, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
 		return "", false
@@ -118,11 +139,20 @@ func issueOfficialSignature(sig string, now time.Time, bindDigest []byte) (strin
 	if !ok {
 		return "", false
 	}
-	entry, ok := bedrockModelTable[parts.headerF6]
-	if !ok {
-		return "", false
+	var entry bedrockModelEntry
+	if parts.headerF6Seen {
+		if entry, ok = bedrockModelTable[parts.headerF6]; !ok {
+			return "", false
+		}
+		model = parts.headerF6
+	} else {
+		f7, listed := officialCompactModels[model]
+		if !listed {
+			return "", false
+		}
+		entry = bedrockModelEntry{headerF7: f7}
 	}
-	header, ok := buildOfficialHeader(entry, parts.headerF6, parts.headerF5, issuedF21(parts, now))
+	header, ok := buildOfficialHeader(entry, model, parts.headerF5, issuedF21(parts, now))
 	if !ok {
 		return "", false
 	}

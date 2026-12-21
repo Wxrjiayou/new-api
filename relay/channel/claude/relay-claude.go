@@ -127,7 +127,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		data = stripClaudeStreamUpstreamReqID(data)
 		if profile := signatureProfile(info); profile != sigProfileNone {
-			data = issueClaudeStreamSignature(data, time.Now(), profile, sigBindDigest(c))
+			data = issueClaudeStreamSignature(data, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
@@ -497,7 +497,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		responseData = stripClaudeUpstreamReqID(responseData)
 		if profile := signatureProfile(info); profile != sigProfileNone {
-			responseData = issueClaudeBodySignatures(responseData, time.Now(), profile, sigBindDigest(c))
+			responseData = issueClaudeBodySignatures(responseData, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
 		}
 	case types.RelayFormatGemini:
 		{
