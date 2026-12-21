@@ -5064,6 +5064,8 @@
     "Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures or body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.": "Bedrock 側で観測された形式に合わせて思考署名を新規発行し、返送時に元の値へ復元します。Redis が必要です。「Claude の思考ブロックの署名を保持」やボディ透過とは併用できません。4.x と 5 系モデルに対応。ヘッダーを持たない新しい形式はそのまま透過されます。",
     "Align Claude thinking signatures with the official API": "Claude thinking 署名を公式 API 形式に揃える",
     "Issues fresh thinking signatures in the official first-party shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures, Bedrock signature alignment, or body passthrough.": "公式のファーストパーティ形式で thinking 署名を新規発行し、戻る際に元の値へ復元します。Redis が必要です。「Claude thinking 署名を保持」「Bedrock 署名の揃え」「本文パススルー」とは併用できません。",
+    "Rewrite Claude message IDs in the official shape": "Claude のメッセージ ID を公式形式で書き換える",
+    "Replaces the response message id with a time-sortable id matching the official first-party pattern. Useful when upstream relays generate random ids. Independent of the signature and normalization options.": "レスポンスの message id を公式ファーストパーティ形式の時刻順ソート可能な ID に置き換えます。上流の中継がランダムな ID を生成する場合に有効です。署名および正規化オプションとは独立しています。",
     "Preserve Claude thinking signatures": "Claude の思考ブロックの署名を保持",
     "Preserve the original field when applying this rule": "このルール適用時に元のフィールドを保持します",
     "Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion": "API 形式が一致し、上流固有のフィールドを保持する必要がある場合に有効化。モデルリダイレクト、パラメーター上書き、形式変換は無効になります",

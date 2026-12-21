@@ -269,6 +269,7 @@ export const channelFormSchema = z
     preserve_claude_signature: z.boolean().optional(),
     awsb_claude_signature: z.boolean().optional(),
     official_claude_signature: z.boolean().optional(),
+    official_claude_message_id: z.boolean().optional(),
     thinking_to_content: z.boolean().optional(),
     proxy: z
       .string()
@@ -481,6 +482,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   preserve_claude_signature: false,
   awsb_claude_signature: false,
   official_claude_signature: false,
+  official_claude_message_id: false,
   thinking_to_content: false,
   proxy: '',
   http_protocol: HTTP_PROTOCOL_AUTO,
@@ -538,6 +540,7 @@ export function transformChannelToFormDefaults(
     preserve_claude_signature: false,
     awsb_claude_signature: false,
     official_claude_signature: false,
+    official_claude_message_id: false,
     thinking_to_content: false,
     proxy: '',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
@@ -571,6 +574,7 @@ export function transformChannelToFormDefaults(
         preserve_claude_signature: parsed.preserve_claude_signature === true,
         awsb_claude_signature: parsed.awsb_claude_signature === true,
         official_claude_signature: parsed.official_claude_signature === true,
+        official_claude_message_id: parsed.official_claude_message_id === true,
         thinking_to_content: parsed.thinking_to_content || false,
         proxy: parsed.proxy || '',
         http_protocol: protocol,
@@ -737,6 +741,10 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
         : undefined,
     official_claude_signature:
       formData.type === 14 && formData.official_claude_signature === true
+        ? true
+        : undefined,
+    official_claude_message_id:
+      formData.type === 14 && formData.official_claude_message_id === true
         ? true
         : undefined,
     thinking_to_content: formData.thinking_to_content || false,

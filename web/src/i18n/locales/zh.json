@@ -5071,6 +5071,8 @@
     "Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures or body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.": "按 Bedrock 侧观察到的形态重新颁发思考签名，回传时还原为原始值。需要 Redis。不可与「保留 Claude 思考签名」或请求体透传同时开启。覆盖 4.x 与 5 系模型；无头部的更新格式原样透传。",
     "Align Claude thinking signatures with the official API": "Claude 思考签名对齐官转形态",
     "Issues fresh thinking signatures in the official first-party shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures, Bedrock signature alignment, or body passthrough.": "按官方第一方形态重新颁发思考签名，回传时还原为原始值。需要 Redis。不可与「保留 Claude 思考签名」「Bedrock 签名对齐」或请求体透传同时开启。",
+    "Rewrite Claude message IDs in the official shape": "按官方形态重写 Claude 消息 ID",
+    "Replaces the response message id with a time-sortable id matching the official first-party pattern. Useful when upstream relays generate random ids. Independent of the signature and normalization options.": "将响应中的 message id 替换为与官方第一方一致的时间可排序格式，适用于上游中转站随机生成 ID 的场景。独立于签名与响应体归一化开关。",
     "Preserve Claude thinking signatures": "保留 Claude 思考签名",
     "Preserve the original field when applying this rule": "应用此规则时保留原始字段",
     "Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion": "客户端与上游 API 格式一致、需要保留上游扩展字段时开启；模型重定向、参数覆盖和格式转换将失效",
