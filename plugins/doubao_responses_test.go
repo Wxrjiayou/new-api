@@ -300,6 +300,8 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		mini20  = "doubao-seedance-2-0-mini-260615"
 		v25     = "doubao-seedance-2-5-260628"
 		flash25 = "doubao-seedance-2-5-flash-261115"
+		v26     = "doubao-seedance-2-6"
+		flash26 = "doubao-seedance-2-6-flash"
 	)
 	families := []struct {
 		models      []string
@@ -311,6 +313,8 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		{[]string{v20}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
 		{[]string{fast20, mini20, flash25}, []string{"480p", "720p"}, []string{"resolution", "tokens", "video_input"}},
 		{[]string{v25}, []string{"480p", "720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{v26}, []string{"720p", "1080p", "4k"}, []string{"resolution", "tokens", "video_input"}},
+		{[]string{flash26}, []string{"720p", "1080p"}, []string{"resolution", "tokens", "video_input"}},
 	}
 	profiled := make([]string, 0, len(plugin.Meta.Models))
 	for _, family := range families {
@@ -373,6 +377,10 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		{"2.5-flash offers 720p", flash25, map[string]any{"metadata": map[string]any{"resolution": "720p"}},
 			map[string]any{"tokens": float64(108000), "resolution": "720p", "video_input": "none"}, ""},
 		{"2.5-flash rejects 1080p", flash25, map[string]any{"metadata": map[string]any{"resolution": "1080p"}}, nil, flash25 + " resolution must be one of 480p, 720p"},
+		{"2.6 rejects 480p", v26, map[string]any{"resolution": "480p"}, nil, v26 + " resolution must be one of 720p, 1080p, 4k"},
+		{"2.6 flash rejects 480p", flash26, map[string]any{"metadata": map[string]any{"resolution": "480p"}}, nil, flash26 + " resolution must be one of 720p, 1080p"},
+		{"2.6 flash rejects a 4k size", flash26, map[string]any{"size": "3840x2160"}, nil, flash26 + " resolution must be one of 720p, 1080p"},
+		{"2.6 rejects unknown resolution", v26, map[string]any{"metadata": map[string]any{"resolution": "8k"}}, nil, v26 + " resolution must be one of 720p, 1080p, 4k"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := map[string]any{"model": tc.model, "prompt": "a cat", "seconds": float64(5)}
@@ -412,6 +420,49 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		model, size, resolution string
+		tokens, noVideo, video  float64
+	}{
+		{v26, "720p", "720p", 108000, 1, 42.0 / 70},
+		{v26, "1920x1080", "1080p", 243000, 77.0 / 70, 46.0 / 70},
+		{v26, "4K", "4k", 972000, 31.0 / 70, 19.0 / 70},
+		{flash26, "1280x720", "720p", 108000, 1, 17.0 / 28},
+		{flash26, "1080p", "1080p", 243000, 25.0 / 28, 15.0 / 28},
+	} {
+		for _, input := range []struct {
+			kind, tier string
+			ratio      float64
+		}{{"image_url", "none", tc.noVideo}, {"video_url", "video", tc.video}} {
+			t.Run(tc.model+"/"+tc.size+"/"+input.tier, func(t *testing.T) {
+				content := []any{map[string]any{"type": input.kind, input.kind: map[string]any{"url": "https://cdn.example/ref"}}}
+				request := map[string]any{"model": tc.model, "seconds": 5, "size": tc.size, "metadata": map[string]any{"content": content}}
+				ctx := map[string]any{"model": tc.model, "upstreamModel": "ep-test", "requestBody": request, "baseUrl": doubaoBaseURL, "apiKey": "key"}
+				descriptor, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", ctx)
+				require.NoError(t, err)
+				sent := alibabaObject(t, descriptor)["body"].(map[string]any)
+				assert.Equal(t, tc.resolution, sent["resolution"])
+				assert.Equal(t, "ep-test", sent["model"])
+				value, err := plugin.Engine.Call(t.Context(), "extractUsage", ctx)
+				require.NoError(t, err)
+				facts := alibabaObject(t, value)
+				assert.Equal(t, map[string]any{"resolution": tc.resolution, "video_input": input.tier, "tokens": tc.tokens}, facts)
+				_, trace, err := billingexpr.RunExprWithRequest(sharedMatrix, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
+				require.NoError(t, err)
+				assert.Equal(t, tc.resolution+"·"+input.tier, trace.MatchedTier)
+
+				ctx["usagePurpose"] = "billing_ratios"
+				ratios, err := plugin.Engine.Call(t.Context(), "extractUsage", ctx)
+				require.NoError(t, err)
+				if input.ratio == 1 {
+					assert.Nil(t, ratios)
+				} else {
+					assert.Equal(t, input.ratio, alibabaObject(t, ratios)["video_input_ratio"])
+				}
+			})
+		}
+	}
+
 	// Ark reads duration -1 as "the model picks the length" (Seedance 1.5 pro
 	// and 2.x; 2.5 also defaults to it). The reservation covers the longest
 	// output: 720p is 1280 × 720 × 24 / 1024 = 21,600 tokens per second.
@@ -429,6 +480,12 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 			{"2.5 without a duration keeps the Ark default", v25, map[string]any{
 				"model": v25, "prompt": "a cat", "metadata": map[string]any{"resolution": "720p"},
 			}, nil, 30 * 21600},
+			{"2.6 automatic duration", v26, map[string]any{
+				"model": v26, "prompt": "a cat", "seconds": -1, "metadata": map[string]any{"resolution": "4K", "frames": 24},
+			}, float64(-1), 30 * 194400},
+			{"2.6 flash omitted duration", flash26, map[string]any{
+				"model": flash26, "prompt": "a cat", "metadata": map[string]any{"resolution": "1080p"},
+			}, nil, 30 * 48600},
 			{"2.0 seconds from Responses or /v1/videos", v20, map[string]any{
 				"model": v20, "prompt": "a cat", "seconds": -1, "metadata": map[string]any{"resolution": "720p"},
 			}, float64(-1), 15 * 21600},
@@ -481,6 +538,9 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 		}{
 			{mini20, "1080p", map[string]any{"tokens": float64(90000)}},
 			{v25, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
+			{v26, "4K", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
+			{flash26, "1080p", map[string]any{"tokens": float64(90000), "resolution": "1080p"}},
+			{flash26, "4k", map[string]any{"tokens": float64(90000)}},
 			{v20, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 		} {
 			queryContext := map[string]any{"model": tc.model, "upstreamModel": tc.model, "action": "text_to_video"}

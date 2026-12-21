@@ -15,6 +15,8 @@ const VIDEO_MODELS = {
   "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
   "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-6": { resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true, strictResolution: true },
+  "doubao-seedance-2-6-flash": { resolutions: ["720p", "1080p"], maxDuration: 30, videoInput: true, strictResolution: true },
 };
 // Every Ark resolution tier; an endpoint ID reached through channel mapping
 // without a declared profile keeps them all and the longest Seedance duration.
@@ -347,7 +349,7 @@ export const meta = {
     en: "Doubao Seedance video, Seedream images and asset library forwarding",
     zh: "豆包 Seedance 视频生成、Seedream 图片生成与素材库转发",
   },
-  version: "1.6.0",
+  version: "1.7.0",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(IMAGE_MODELS)),
@@ -457,26 +459,30 @@ function hasVideo(content) {
 
 // Capability profile of the executing Seedance model. Channel mapping may send
 // a declared model to an Ark endpoint ID; the declared name still describes it.
-function videoProfile(ctx) {
+function videoModel(ctx) {
   for (const model of [ctx && ctx.upstreamModel, ctx && ctx.model].map(trimmed)) {
-    if (Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return VIDEO_MODELS[model];
+    if (Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return model;
   }
-  return DEFAULT_VIDEO_PROFILE;
+  return "";
 }
 
-// Resolution tier the reservation is estimated at: the requested tier or the
-// tier of a WxH size, rejecting tiers the model does not offer. A request that
-// leaves the resolution to Ark reserves the model's highest tier up to 1080p;
-// completion overlays the delivered resolution.
+function videoProfile(ctx) {
+  return VIDEO_MODELS[videoModel(ctx)] || DEFAULT_VIDEO_PROFILE;
+}
+
+// Normalize explicit resolution and size for both billing and submission.
+// Leave the choice to Ark when the request omits both.
 function videoResolution(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
   const profile = videoProfile(ctx);
-  const raw = trimmed(metadata.resolution || req.size).toLowerCase();
-  const recognized = SEEDANCE_RESOLUTIONS.includes(raw) || raw.replace("*", "x").split("x").length === 2;
-  if (!recognized) return profile.resolutions.includes("1080p") ? "1080p" : profile.resolutions[profile.resolutions.length - 1];
+  const value = profile.strictResolution ? metadata.resolution ?? req.resolution ?? req.size : metadata.resolution || req.size;
+  if (value == null || value === "") return "";
+  const raw = trimmed(value).toLowerCase();
+  const recognized = typeof value === "string" && (SEEDANCE_RESOLUTIONS.includes(raw) || /^[1-9]\d*[x*][1-9]\d*$/.test(raw));
+  if (!recognized && !profile.strictResolution) return "";
   const resolution = normalizeResolution(raw);
-  if (!profile.resolutions.includes(resolution))
+  if (!recognized || !profile.resolutions.includes(resolution))
     throw new Error(trimmed(ctx.upstreamModel || ctx.model) + " resolution must be one of " + profile.resolutions.join(", "));
   return resolution;
 }
@@ -500,6 +506,17 @@ function estimateTokens(seconds, resolution) {
 function videoInputRatio(model, resolution, content) {
   const video = hasVideo(content);
   const res = trimmed(resolution).toLowerCase();
+  // Legacy ratios are relative to the no-video 720p rate. Task expressions
+  // price each combination independently.
+  if (model === "doubao-seedance-2-6") {
+    if (res === "1080p") return video ? 46 / 70 : 77 / 70;
+    if (res === "4k") return video ? 19 / 70 : 31 / 70;
+    return video ? 42 / 70 : 1;
+  }
+  if (model === "doubao-seedance-2-6-flash") {
+    if (res === "1080p") return video ? 15 / 28 : 25 / 28;
+    return video ? 17 / 28 : 1;
+  }
   if (model === "doubao-seedance-2-5-260628") {
     if (res === "1080p") return video ? 7.0 / 10.7 : 11.7 / 10.7;
     if (res === "4k") return video ? 19 / 70 : 31 / 70;
@@ -889,9 +906,10 @@ export function buildSubmitRequest(ctx) {
   }
   const req = ctx.requestBody;
   // Reject output tiers the model does not offer before any quota is reserved.
-  videoResolution(ctx);
+  const resolution = videoResolution(ctx);
   if (req.vendorBody) {
     const sent = Object.assign({}, req.vendorBody, { model: ctx.upstreamModel || req.vendorBody.model });
+    if (resolution && videoProfile(ctx).strictResolution) sent.resolution = resolution;
     sent.content = rewriteDraftTaskContent(sent.content, ctx.originTasks);
     return {
       url: apiRoot(ctx) + "/api/v3/contents/generations/tasks",
@@ -905,6 +923,7 @@ export function buildSubmitRequest(ctx) {
   // The host protocols map the prompt, images and seconds onto Ark's fields.
   const metadata = req.metadata || {};
   const body = Object.assign({ model: req.model || "", content: [] }, metadata);
+  if (resolution && videoProfile(ctx).strictResolution) body.resolution = resolution;
   const imageContent = [];
   const images = Array.isArray(req.images) ? req.images : [];
   for (const url of images) imageContent.push({ type: "image_url", image_url: { url: url } });
@@ -993,22 +1012,27 @@ export function extractUsage(ctx) {
   }
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
+  const requestedResolution = videoResolution(ctx);
+  const profile = videoProfile(ctx);
   if (ctx.usagePurpose === "billing_ratios") {
-    const ratio = videoInputRatio(ctx.upstreamModel || ctx.model, metadata.resolution, metadata.content);
+    const model = profile.strictResolution ? videoModel(ctx) : ctx.upstreamModel || ctx.model;
+    const ratio = videoInputRatio(model, profile.strictResolution ? requestedResolution : metadata.resolution, metadata.content);
     return ratio === 1 ? null : { video_input_ratio: ratio };
   }
-  const profile = videoProfile(ctx);
   // A missing duration or -1 (the model picks the length; Seedance 2.5
   // defaults to it) reserves the longest duration the model can produce.
   const stated = req.seconds || req.duration || metadata.duration;
   let seconds = typeof stated === "number" || typeof stated === "string" ? Number(stated) : 0;
-  if (!Number.isFinite(seconds) || seconds <= 0) {
+  if (seconds === -1) {
+    seconds = profile.maxDuration;
+  } else if (!Number.isFinite(seconds) || seconds <= 0) {
     const frames = Number(metadata.frames);
     seconds = Number.isFinite(frames) && frames > 0 ? Math.floor(frames / 24) : profile.maxDuration;
   }
   if (seconds <= 0) seconds = 5;
   seconds = Math.min(seconds, 3600);
-  const resolution = videoResolution(ctx);
+  // Reserve up to 1080p when Ark selects the resolution.
+  const resolution = requestedResolution || (profile.resolutions.includes("1080p") ? "1080p" : profile.resolutions[profile.resolutions.length - 1]);
   const facts = { tokens: estimateTokens(seconds, resolution), resolution: resolution };
   // Every model reports video_input, including those whose profile omits it:
   // expressions saved when all Seedance models declared the field then keep
@@ -1159,7 +1183,7 @@ export const protocols = {
       if (!prompt && images.length === 0) throw new Error("input is required");
       const metadata = Object.assign({}, req.metadata || {});
       if (Object.prototype.hasOwnProperty.call(req, "resolution")) metadata.resolution = req.resolution;
-      else if (req.size && !metadata.resolution) metadata.resolution = normalizeResolution(req.size);
+      else if (req.size && !metadata.resolution && !videoProfile(ctx).strictResolution) metadata.resolution = normalizeResolution(req.size);
       const requestBody = { model: model, prompt: prompt, metadata: metadata };
       if (images.length) requestBody.images = images;
       if (Object.prototype.hasOwnProperty.call(req, "seconds")) requestBody.seconds = req.seconds;
