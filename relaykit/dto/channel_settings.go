@@ -39,6 +39,12 @@ type ChannelSettings struct {
 	// be combined with PreserveClaudeSignature, AWSBClaudeSignature or
 	// PassThroughBodyEnabled.
 	OfficialClaudeSignature bool `json:"official_claude_signature,omitempty"`
+	// OfficialClaudeMessageID rewrites the response message id into the
+	// official first-party shape - "msg_01" plus a base62 time component
+	// and a random tail - so relays that fabricate purely random ids do not
+	// leak the missing time-sortable structure. Independent of the
+	// normalization and signature switches.
+	OfficialClaudeMessageID bool `json:"official_claude_message_id,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins

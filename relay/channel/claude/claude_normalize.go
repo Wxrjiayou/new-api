@@ -77,6 +77,33 @@ func genRequestID() string {
 	return "req_01" + encodeUint64Base62(ts, 7) + randBase62(15)
 }
 
+// Official message ids are time-sortable base62 strings: a slowly
+// incrementing high component followed by per-message randomness, so ids
+// from the same window share a prefix and later ids sort after earlier
+// ones. The calibration anchors the high component to genuine first-party
+// captures (2026-12-19, prefix "1CiBB") and to the drift observed in
+// independent samples from the following days (~670 seconds per unit);
+// relays that rewrite ids from pure randomness lack both properties.
+const (
+	messageIDRefUnix  = int64(1797687600) // 2026-12-19T13:40:00Z
+	messageIDRefValue = uint64(17806101)  // base62 "1CiBB"
+	messageIDUnitSecs = int64(670)
+	messageIDRandLen  = 17
+)
+
+// generateClaudeMessageId builds a message id in the official shape:
+// "msg_01" plus the five base62 characters of the current time component
+// plus seventeen random base62 characters. A gateway clock behind the
+// anchor keeps the anchor value, so ids never sort backwards.
+func generateClaudeMessageId(now time.Time) string {
+	units := (now.Unix() - messageIDRefUnix) / messageIDUnitSecs
+	value := messageIDRefValue
+	if units > 0 {
+		value += uint64(units)
+	}
+	return "msg_01" + encodeUint64Base62(value, 5) + randBase62(messageIDRandLen)
+}
+
 func deriveOrgID(tokenKey string) string {
 	h := sha256.Sum256([]byte("org:" + tokenKey))
 	h[6] = (h[6] & 0x0F) | 0x40 // UUID version 4

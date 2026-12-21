@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -1337,6 +1338,78 @@ func TestClaudeSignaturePrefixBinding(t *testing.T) {
 				assert.Equal(t, 1, stats.Restored)
 				assert.NotEmpty(t, gjson.GetBytes(restored, "messages.1.content.0.signature").String())
 			})
+		}
+	})
+}
+
+// TestOfficialClaudeMessageIDRewrite covers the dedicated switch: the
+// response message id is rewritten into the official time-sortable shape on
+// both the non-streaming body and the streaming message_start event, while
+// normalization alone leaves the upstream id untouched.
+func TestOfficialClaudeMessageIDRewrite(t *testing.T) {
+	idPattern := regexp.MustCompile(`^msg_01[0-9A-Za-z]{22}$`)
+	const upstreamID = "msg_01RnDmJunk0000000000AAAA"
+
+	t.Run("generator shape and ordering", func(t *testing.T) {
+		anchor := time.Unix(messageIDRefUnix, 0)
+		first := generateClaudeMessageId(anchor)
+		assert.Regexp(t, idPattern, first)
+		assert.True(t, strings.HasPrefix(first, "msg_011CiBB"), "the anchor window matches the ground-truth captures")
+		sibling := generateClaudeMessageId(anchor.Add(time.Minute))
+		assert.Equal(t, first[:11], sibling[:11], "ids within one time unit share the prefix")
+		assert.NotEqual(t, first, sibling, "the random tails differ")
+		later := generateClaudeMessageId(time.Unix(messageIDRefUnix+messageIDUnitSecs*186, 0))
+		assert.Greater(t, later[:11], first[:11], "ids advance with the clock (two-day drift observed in independent samples)")
+		clamped := generateClaudeMessageId(anchor.Add(-90 * 24 * time.Hour))
+		assert.True(t, strings.HasPrefix(clamped, "msg_011CiBB"), "a clock behind the anchor clamps to it")
+	})
+
+	newInfo := func(t *testing.T, setting string) *relaycommon.RelayInfo {
+		t.Helper()
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{}}
+		require.NoError(t, common.UnmarshalJsonStr(setting, &info.ChannelSetting))
+		return info
+	}
+	newContext := func() (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		return c, w
+	}
+	body := []byte(`{"type":"message","role":"assistant","id":"` + upstreamID + `","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn"}`)
+
+	t.Run("non-stream body id rewritten only with the switch", func(t *testing.T) {
+		c, w := newContext()
+		require.Nil(t, HandleClaudeResponseData(c, newInfo(t, `{"official_claude_message_id":true}`), &ClaudeResponseInfo{}, nil, body))
+		got := gjson.GetBytes(w.Body.Bytes(), "id").String()
+		assert.Regexp(t, idPattern, got)
+		assert.NotEqual(t, upstreamID, got)
+
+		c2, w2 := newContext()
+		require.Nil(t, HandleClaudeResponseData(c2, newInfo(t, `{"normalize_claude_body":true}`), &ClaudeResponseInfo{}, nil, body))
+		assert.Equal(t, upstreamID, gjson.GetBytes(w2.Body.Bytes(), "id").String(), "normalization alone leaves the id alone")
+	})
+
+	t.Run("stream message_start id rewritten", func(t *testing.T) {
+		c, w := newContext()
+		state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+		start := `{"type":"message_start","message":{"type":"message","role":"assistant","id":"` + upstreamID + `","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`
+		require.Nil(t, HandleStreamResponseData(c, newInfo(t, `{"official_claude_message_id":true}`), state, start))
+		var got string
+		for line := range strings.SplitSeq(w.Body.String(), "\n") {
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				got = gjson.Get(data, "message.id").String()
+			}
+		}
+		require.NotEmpty(t, got)
+		assert.Regexp(t, idPattern, got)
+
+		c2, w2 := newContext()
+		require.Nil(t, HandleStreamResponseData(c2, newInfo(t, `{}`), &ClaudeResponseInfo{Usage: &dto.Usage{}}, start))
+		for line := range strings.SplitSeq(w2.Body.String(), "\n") {
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				assert.Equal(t, upstreamID, gjson.Get(data, "message.id").String())
+			}
 		}
 	})
 }

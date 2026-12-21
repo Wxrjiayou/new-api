@@ -126,6 +126,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		}
 		data = stripClaudeStreamUpstreamReqID(data)
+		if info.ChannelMeta != nil && info.ChannelSetting.OfficialClaudeMessageID && claudeResponse.Type == "message_start" {
+			data = setStr(data, "message.id", generateClaudeMessageId(time.Now()))
+		}
 		if profile := signatureProfile(info); profile != sigProfileNone {
 			data = issueClaudeStreamSignature(data, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
 		}
@@ -496,6 +499,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			responseData = data
 		}
 		responseData = stripClaudeUpstreamReqID(responseData)
+		if info.ChannelMeta != nil && info.ChannelSetting.OfficialClaudeMessageID {
+			responseData = setBytes(responseData, "id", generateClaudeMessageId(time.Now()))
+		}
 		if profile := signatureProfile(info); profile != sigProfileNone {
 			responseData = issueClaudeBodySignatures(responseData, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
 		}
