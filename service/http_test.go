@@ -18,7 +18,7 @@ func TestIOCopyBytesGracefullyHidesUpstreamFingerprintHeaders(t *testing.T) {
 
 	upstream := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}}
 	for _, name := range []string{
-		"X-New-Api-Version", "X-Client-Request-Id", "X-Upstream-Request-Id", "Request-Id", "X-Served-By",
+		"X-New-Api-Version", "X-Client-Request-Id", "X-Upstream-Request-Id", "Request-Id", "X-Request-Id", "X-Served-By",
 		"X-Debug-Tracking-Id", "Traceresponse", "1-Request-Id", "1-Via", "1-Version",
 		"X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy", "Pragma", "Expires",
 		"Nel", "Report-To", "Via", "Server", "Access-Control-Allow-Origin", "Cf-Ray", "Eo-Log-Uuid",
@@ -33,7 +33,7 @@ func TestIOCopyBytesGracefullyHidesUpstreamFingerprintHeaders(t *testing.T) {
 	got := recorder.Header()
 	assert.Equal(t, "local", got.Get("X-New-Api-Version"))
 	assert.Equal(t, "*", got.Get("Access-Control-Allow-Origin"))
-	for _, name := range []string{"X-Client-Request-Id", "X-Upstream-Request-Id", "Request-Id", "X-Served-By", "Traceresponse", "1-Via", "Pragma", "Nel", "Via", "Server", "Cf-Ray", "Eo-Log-Uuid"} {
+	for _, name := range []string{"X-Client-Request-Id", "X-Upstream-Request-Id", "Request-Id", "X-Request-Id", "X-Served-By", "Traceresponse", "1-Via", "Pragma", "Nel", "Via", "Server", "Cf-Ray", "Eo-Log-Uuid"} {
 		assert.Empty(t, got.Get(name), name)
 	}
 	assert.Equal(t, "application/json", got.Get("Content-Type"))
