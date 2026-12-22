@@ -155,6 +155,10 @@
 
 **验证**：`gofmt` / `go build ./...` 干净；`go test ./relay/... ./model/ -count=1` 全绿；新增 `TestOfficialClaudeSignatureCompactModels`（五模型 × f1=36/f6/f11-UUID/f19/无f5/尺寸剖面/字节级还原 + AWSB 透传 + 白名单外透传）。
 
+## 五点八、方向修正：官转产出全面对齐 viper3 参考形态（2026-12-21）
+
+拿到 viper3 基线（a926d759 分区的一方真签名，逐模型原文见 `5000-signature-diff-analysis.md`）后确认 §5.7 的方向不对：5.5 系/fable-5-1/5-2 的一方参考形态是 **compact 信封**（顶层 f1=4、头部 `[1=36, 3=2, 7=1, 8="thinking"]`，无 f5/f6/f11/f19/f21），不是全量头部；同时 viper3 的 opus-5 带 f10（`MYCRO_MODEL_HEDGEHOG`）+ f24/f27 + 顶层 f1=2（CAIS），sonnet-5 带 f24/f27，opus-4-6 带 f28=1。官转签发已按参考形态全面重建：compact 白名单模型不论原件布局一律签 compact 信封，全量模型按表附加 viper3 扩展段（字节取自 viper3 原文解码）。§5.7 签发的存量 full 形态 B 回传仍照常还原（映射与 tag 校验均与形态无关）。可行性前提：签发件 B 不出网关闭环（命中→还原 A，未命中+tag→400），差异分析文档中「补/剥不可行」的结论只约束直转模式。逐模型字段设计与常量来源见 `claude-sig-viper形态对齐-开发报告.md`。
+
 ## 六、已知边界（不在本次范围）
 
 - 上游本身宽松的事实不变：网关拒绝只覆盖"我们的 B"，真实 A 的篡改仍由上游裁决（讨论纪要建议的"排查转发目标"仍需运营侧确认）；

@@ -827,10 +827,16 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 		fixture  string
 		expectF6 string
 		expectF7 uint64
+		// viper3 extension expectations: the envelope type number (0 = no
+		// top-level field 1), the field 10 codename and the field 24/27
+		// extension segments.
+		expectOuterF1 uint64
+		expectF10     string
+		expectF24F27  bool
 	}{
-		{"sonnet-4-6", awsbFixtureSonnet46, "claude-sonnet-4-6", 0},
-		{"opus-4-7", awsbFixtureOpus47, "claude-opus-4-7", 0},
-		{"opus-5", awsbFixtureOpus5, "claude-opus-5", 1},
+		{"sonnet-4-6", awsbFixtureSonnet46, "claude-sonnet-4-6", 0, 0, "", false},
+		{"opus-4-7", awsbFixtureOpus47, "claude-opus-4-7", 0, 0, "", false},
+		{"opus-5", awsbFixtureOpus5, "claude-opus-5", 1, 2, "MYCRO_MODEL_HEDGEHOG", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -848,7 +854,11 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 			raw, err := base64.StdEncoding.DecodeString(issued)
 			require.NoError(t, err)
 			top := walkSignatureTop(t, raw)
-			assert.NotContains(t, top, "f1", "no top-level field 1")
+			if tc.expectOuterF1 == 0 {
+				assert.NotContains(t, top, "f1", "no top-level field 1")
+			} else {
+				assert.EqualValues(t, tc.expectOuterF1, top["f1"].varint, "viper3 envelope type number")
+			}
 			require.Contains(t, top, "f2")
 			assert.EqualValues(t, 1, top["f3"].varint)
 			inner := walkSignatureInner(t, top["f2"].bytes)
@@ -868,8 +878,20 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 			// back to now; copying a real issuance time is covered by
 			// TestOfficialClaudeSignatureEdgeCases.
 			assert.EqualValues(t, 1797385408, header["f21"].varint)
-			for _, absent := range []string{"f14", "f15", "f17", "f22", "f24", "f27"} {
+			for _, absent := range []string{"f14", "f15", "f17", "f22", "f28"} {
 				assert.NotContains(t, header, absent, "official header omits "+absent)
+			}
+			if tc.expectF10 == "" {
+				assert.NotContains(t, header, "f10", "no codename field")
+			} else {
+				assert.Equal(t, tc.expectF10, header["f10"].text, "field 10 carries the viper3 codename")
+			}
+			if tc.expectF24F27 {
+				assert.Equal(t, officialF24, header["f24"].bytes, "field 24 is the viper3 config block")
+				assert.Equal(t, officialF27, header["f27"].bytes, "field 27 is the viper3 prefix-binding block")
+			} else {
+				assert.NotContains(t, header, "f24", "no extension segment")
+				assert.NotContains(t, header, "f27", "no extension segment")
 			}
 
 			// Size profile is preserved per field.
@@ -983,11 +1005,12 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 }
 
 // TestOfficialClaudeSignatureCompactModels covers the 5-5 series and the
-// fable models: their upstream signatures carry a compact header (fields
-// 1/3/7/8, no field 6) and arrive with a top-level field 1. On the
-// official profile the issuer rebuilds them in the full official shape
-// keyed by the channel's upstream model; the AWSB profile and unlisted
-// models keep passing them through.
+// fable models: the viper3 reference signs them in the compact envelope -
+// top-level field 1 = 4 (the CAQS prefix) and a header of fields 1 (=36),
+// 3, 7 and 8 only. The official profile issues that shape whatever layout
+// the original carries (older partitions send a compact header, the
+// e7b3c94d partition a full one); the AWSB profile and unlisted models
+// keep passing them through.
 func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
 	now := time.Unix(1797385408, 0)
 	store := awsbTestStore{}
@@ -1015,30 +1038,32 @@ func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
 	raw = appendInt(raw, 3, 1)
 	sig := base64.StdEncoding.EncodeToString(raw)
 
+	assertCompactShape := func(t *testing.T, issued string) map[string]sigField {
+		t.Helper()
+		assert.True(t, strings.HasPrefix(issued, "CAQS"), "compact envelope starts with the CAQS prefix")
+		dec, err := base64.StdEncoding.DecodeString(issued)
+		require.NoError(t, err)
+		top := walkSignatureTop(t, dec)
+		assert.EqualValues(t, 4, top["f1"].varint, "top-level envelope type is 4")
+		assert.EqualValues(t, 1, top["f3"].varint)
+		innerF := walkSignatureInner(t, top["f2"].bytes)
+		issuedHeader := walkSignatureHeader(t, innerF["f1"].bytes)
+		assert.EqualValues(t, 36, issuedHeader["f1"].varint, "compact header version is 36")
+		assert.EqualValues(t, 2, issuedHeader["f3"].varint)
+		assert.EqualValues(t, 1, issuedHeader["f7"].varint)
+		assert.Equal(t, "thinking", issuedHeader["f8"].text)
+		for _, absent := range []string{"f2", "f5", "f6", "f10", "f11", "f19", "f21", "f24", "f27", "f28"} {
+			assert.NotContains(t, issuedHeader, absent, "compact header omits "+absent)
+		}
+		return innerF
+	}
+
 	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"} {
-		t.Run("official issues "+model, func(t *testing.T) {
+		t.Run("official issues compact for "+model, func(t *testing.T) {
 			issued := issueClaudeSignature(sig, model, now, sigProfileOfficial, nil)
 			require.NotEqual(t, sig, issued, "listed compact model is issued")
 
-			dec, err := base64.StdEncoding.DecodeString(issued)
-			require.NoError(t, err)
-			top := walkSignatureTop(t, dec)
-			assert.NotContains(t, top, "f1", "official shape has no top-level field 1")
-			innerF := walkSignatureInner(t, top["f2"].bytes)
-			issuedHeader := walkSignatureHeader(t, innerF["f1"].bytes)
-			assert.EqualValues(t, 36, issuedHeader["f1"].varint, "compact header field 1 becomes 36")
-			assert.NotContains(t, issuedHeader, "f2")
-			assert.Equal(t, model, issuedHeader["f6"].text, "field 6 names the upstream model")
-			assert.EqualValues(t, 1, issuedHeader["f7"].varint)
-			assert.Equal(t, "thinking", issuedHeader["f8"].text)
-			assert.Equal(t, officialSignatureOrgUUID, issuedHeader["f11"].text, "compact issues carry the same fixed organization UUID")
-			require.Contains(t, issuedHeader, "f19")
-			f19 := walkProtoFields(t, issuedHeader["f19"].bytes)
-			assert.Equal(t, model, string(f19[1].bytes), "field 19 repeats the model name")
-			assert.EqualValues(t, now.Unix(), issuedHeader["f21"].varint, "no original field 21 falls back to now")
-			for _, absent := range []string{"f5", "f14", "f15", "f17", "f22", "f24", "f27"} {
-				assert.NotContains(t, issuedHeader, absent, "compact originals issue without "+absent)
-			}
+			innerF := assertCompactShape(t, issued)
 			// Size profile is preserved per field.
 			origInner := walkSignatureInner(t, walkSignatureTop(t, raw)["f2"].bytes)
 			for _, fname := range []string{"f2", "f3", "f4", "f5"} {
@@ -1050,6 +1075,17 @@ func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
 		})
 	}
 
+	t.Run("full original of a compact model issues compact", func(t *testing.T) {
+		// The e7b3c94d partition sends full headers for the 5-5 series;
+		// the issued shape follows the viper3 reference either way.
+		issued := issueClaudeSignature(awsbFixtureOpus5, "claude-opus-5-5", now, sigProfileOfficial, nil)
+		require.NotEqual(t, awsbFixtureOpus5, issued)
+		assertCompactShape(t, issued)
+
+		restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+		assert.Equal(t, awsbFixtureOpus5, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
+	})
+
 	t.Run("awsb profile passes compact through", func(t *testing.T) {
 		assert.Equal(t, sig, issueClaudeSignature(sig, "claude-opus-5-5", now, sigProfileAWSB, nil))
 	})
@@ -1058,6 +1094,74 @@ func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
 		assert.Equal(t, sig, issueClaudeSignature(sig, "claude-mystery-9", now, sigProfileOfficial, nil))
 		assert.Equal(t, sig, issueClaudeSignature(sig, "", now, sigProfileOfficial, nil))
 	})
+}
+
+// TestOfficialClaudeSignatureViperExtensions covers the full-header
+// extension fields the viper3 reference shows for models the trimmed
+// fixtures do not include: field 28 on opus-4-6 and the field 24/27
+// extension segments on sonnet-5 (which carries no envelope type number).
+func TestOfficialClaudeSignatureViperExtensions(t *testing.T) {
+	now := time.Unix(1797385408, 0)
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+
+	buildOriginal := func(model string) string {
+		header := appendInt(nil, 1, 36)
+		header = appendInt(header, 3, 2)
+		header = appendLenDelim(header, 5, randBytes(64))
+		header = appendString(header, 6, model)
+		header = appendString(header, 8, "thinking")
+		inner := appendLenDelim(nil, 1, header)
+		inner = appendLenDelim(inner, 2, randBytes(12))
+		inner = appendLenDelim(inner, 3, randBytes(12))
+		inner = appendLenDelim(inner, 4, randBytes(48))
+		inner = appendLenDelim(inner, 5, randBytes(96))
+		raw := appendLenDelim(nil, 2, inner)
+		raw = appendInt(raw, 3, 1)
+		return base64.StdEncoding.EncodeToString(raw)
+	}
+
+	for _, tc := range []struct {
+		model        string
+		expectF24F27 bool
+		expectF28    bool
+	}{
+		{"claude-opus-4-6", false, true},
+		{"claude-sonnet-5", true, false},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			original := buildOriginal(tc.model)
+			issued := issueClaudeSignature(original, "", now, sigProfileOfficial, nil)
+			require.NotEqual(t, original, issued)
+
+			dec, err := base64.StdEncoding.DecodeString(issued)
+			require.NoError(t, err)
+			top := walkSignatureTop(t, dec)
+			assert.NotContains(t, top, "f1", "these models carry no envelope type number")
+			header := walkSignatureHeader(t, walkSignatureInner(t, top["f2"].bytes)["f1"].bytes)
+			assert.NotContains(t, header, "f10", "only opus-5 carries the codename field")
+			if tc.expectF24F27 {
+				assert.Equal(t, officialF24, header["f24"].bytes, "field 24 is the viper3 config block")
+				assert.Equal(t, officialF27, header["f27"].bytes, "field 27 is the viper3 prefix-binding block")
+			} else {
+				assert.NotContains(t, header, "f24")
+				assert.NotContains(t, header, "f27")
+			}
+			if tc.expectF28 {
+				assert.EqualValues(t, 1, header["f28"].varint, "field 28 is the viper3 flag")
+			} else {
+				assert.NotContains(t, header, "f28")
+			}
+
+			restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+			assert.Equal(t, original, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
+		})
+	}
 }
 
 func TestSignatureProfileSelection(t *testing.T) {
