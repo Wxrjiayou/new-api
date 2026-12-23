@@ -377,6 +377,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	}
 	var err *types.NewAPIError
 	openBlock := -1
+	if shouldBedrockFormat(info) && resp != nil && resp.StatusCode == http.StatusOK {
+		setBedrockStreamHeaders(c, resp)
+	}
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
 		if err != nil {

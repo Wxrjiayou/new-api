@@ -197,18 +197,17 @@ func buildOfficialCompactHeader(f7 uint64) []byte {
 	return header
 }
 
-// officialCompactModels lists the models the viper3 reference signs in
-// the compact envelope - the 5-5 series, the 5-6 series (appended to the
-// viper3 captures on 2026-12-23, same compact shape) and fable-5-1/5-2.
-// On an official-switch channel their signatures are issued compact
-// (header fields 1/3/7/8, top-level field 1 = 4) whatever layout the
-// original carries: older upstream partitions send a compact header
-// without field 6, the e7b3c94d partition sends a full header, and the
-// issued form follows the reference either way. The map value is the
-// header field 7 the captures show (1 for all of them). The AWSB issuer
-// never consults this map: there are no Bedrock reference captures for
-// these models, so AWSB channels keep passing their signatures through
-// untouched.
+// officialCompactModels lists the models the 2026-12-23 captures sign in
+// the compact envelope - the 5-5 series, the 5-6 series and fable-5-1/5-2.
+// Both issuers consult this map: on an official-switch channel their
+// signatures are issued in the first-party compact shape (header fields
+// 1/3/7/8, top-level field 1 = 4), on an AWSB-switch channel in the Bedrock
+// compact shape (the same envelope plus the header field 2 flag the live
+// awsb/lyy captures carry), whatever layout the original carries: older
+// upstream partitions send a compact header without field 6, the e7b3c94d
+// partition sends a full header, and the issued form follows the reference
+// either way. The map value is the header field 7 the captures show (1 for
+// all of them).
 var officialCompactModels = map[string]uint64{
 	"claude-opus-5-5":   1,
 	"claude-sonnet-5-5": 1,

@@ -476,13 +476,35 @@ func buildBedrockHeader(entry bedrockModelEntry, timestamp int64) ([]byte, bool)
 	return header, true
 }
 
+// buildBedrockCompactHeader assembles the compact plaintext header the
+// 2026-12-23 awsb/lyy Bedrock captures show for the 5-5/5-6 series: version
+// 36, fields 2, 3, 7 and 8, no model name, identity or issuance time,
+// wrapped in the top-level field 1 = 4 envelope. It is the Bedrock twin of
+// the official compact header (which omits field 2 per the viper3
+// first-party captures); the two stay separate builders because the live
+// Bedrock captures carry the field 2 flag and the first-party ones do not.
+func buildBedrockCompactHeader(f7 uint64) []byte {
+	header := appendInt(nil, 1, 36)
+	header = appendInt(header, 2, 1)
+	header = appendInt(header, 3, 2)
+	header = appendInt(header, 7, f7)
+	header = appendString(header, 8, "thinking")
+	return header
+}
+
 // issueSignature decodes the original, reads the table key and payload
 // length from it, and rebuilds the whole signature from fresh bytes: header
 // per the model entry, random 12/12/48-byte body fields, and a payload of
 // the original length carrying the origin tags and the conversation prefix
 // binding. ok is false whenever anything about the input does not fit the
 // expected shape.
-func issueSignature(sig string, now time.Time, bindDigest []byte) (string, bool) {
+//
+// Models the 2026-12-23 Bedrock captures sign in the compact envelope
+// (officialCompactModels, matched on the served model name or the original's
+// field 6) are issued in that shape whatever layout the original carries -
+// their native signatures have no field 6 to key the full-header table on.
+// Every other model keeps the full-header table path.
+func issueSignature(sig, model string, now time.Time, bindDigest []byte) (string, bool) {
 	raw, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
 		return "", false
@@ -491,13 +513,26 @@ func issueSignature(sig string, now time.Time, bindDigest []byte) (string, bool)
 	if !ok {
 		return "", false
 	}
-	entry, ok := bedrockModelTable[parts.headerF6]
-	if !ok {
-		return "", false
+	compactName := model
+	if _, listed := officialCompactModels[compactName]; !listed {
+		compactName = parts.headerF6
 	}
-	header, ok := buildBedrockHeader(entry, issuedF21(parts, now))
-	if !ok {
-		return "", false
+	var header []byte
+	var outerF1 uint64
+	var hasOuterF1 bool
+	if f7, listed := officialCompactModels[compactName]; listed {
+		header = buildBedrockCompactHeader(f7)
+		outerF1, hasOuterF1 = officialCompactOuterF1, true
+	} else {
+		entry, found := bedrockModelTable[parts.headerF6]
+		if !found {
+			return "", false
+		}
+		header, ok = buildBedrockHeader(entry, issuedF21(parts, now))
+		if !ok {
+			return "", false
+		}
+		outerF1, hasOuterF1 = entry.outerF1, entry.hasOuterF1
 	}
 	inner := appendLenDelim(nil, 1, header)
 	inner = appendLenDelim(inner, 2, randBytes(body2Length))
@@ -505,8 +540,8 @@ func issueSignature(sig string, now time.Time, bindDigest []byte) (string, bool)
 	inner = appendLenDelim(inner, 4, randBytes(body4Length))
 	inner = appendLenDelim(inner, 5, buildOriginPayload(header, parts.payloadLen, bindDigest))
 	var out []byte
-	if entry.hasOuterF1 {
-		out = appendInt(nil, 1, entry.outerF1)
+	if hasOuterF1 {
+		out = appendInt(nil, 1, outerF1)
 	}
 	out = appendLenDelim(out, 2, inner)
 	out = appendInt(out, 3, 1)
@@ -541,7 +576,7 @@ func issueClaudeSignature(sig, model string, now time.Time, profile sigProfile, 
 	var ok bool
 	switch profile {
 	case sigProfileAWSB:
-		issued, ok = issueSignature(sig, now, bindDigest)
+		issued, ok = issueSignature(sig, model, now, bindDigest)
 	case sigProfileOfficial:
 		issued, ok = issueOfficialSignature(sig, model, now, bindDigest)
 	default:

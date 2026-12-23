@@ -537,8 +537,21 @@ func setNormalizedHeaders(c *gin.Context, httpResp *http.Response, info *relayco
 		return
 	}
 
-	// Bedrock responses carry none of the Claude API-specific headers.
+	// Bedrock responses carry none of the Claude API-specific headers, but
+	// they do carry the upstream request id: the 2026-12-23 awsb/lyy captures
+	// show x-amzn-requestid on every successful response (a random UUID v4
+	// per request) and none on error responses.
 	if shouldBedrockFormat(info) {
+		if httpResp != nil && httpResp.StatusCode == http.StatusOK {
+			if amznID := upstreamHeader(httpResp, "X-Amzn-Requestid"); amznID != "" {
+				c.Writer.Header().Set("x-amzn-requestid", amznID)
+			} else {
+				c.Writer.Header().Set("x-amzn-requestid", uuid.New().String())
+			}
+			// Bedrock passes the messages-format content type through
+			// verbatim; a charset parameter is a gateway rewrite fingerprint.
+			c.Writer.Header().Set("Content-Type", "application/json")
+		}
 		return
 	}
 
@@ -566,6 +579,21 @@ func setNormalizedHeaders(c *gin.Context, httpResp *http.Response, info *relayco
 	c.Writer.Header().Set("x-robots-tag", "none")
 
 	setClaudeRatelimitHeaders(c, info)
+}
+
+// setBedrockStreamHeaders writes the response headers a Bedrock
+// messages-format stream carries ahead of the first event: a per-request
+// x-amzn-requestid, copied from the upstream when it passes one and a fresh
+// random UUID v4 otherwise. It must run before the first chunk write.
+func setBedrockStreamHeaders(c *gin.Context, resp *http.Response) {
+	if c.Writer == nil {
+		return
+	}
+	if amznID := upstreamHeader(resp, "X-Amzn-Requestid"); amznID != "" {
+		c.Writer.Header().Set("x-amzn-requestid", amznID)
+	} else {
+		c.Writer.Header().Set("x-amzn-requestid", uuid.New().String())
+	}
 }
 
 func writeClaudeNormalizedResponse(c *gin.Context, httpResp *http.Response, data []byte, info *relaycommon.RelayInfo) {
@@ -674,13 +702,14 @@ func rewriteIDFromBedrock(id string, bedrockPrefix, origPrefix string) string {
 }
 
 // bedrockTopLevelKeyOrder is the observed top-level key order of real
-// Bedrock messages (1119 XDM/XJB captures): stop_details sits between
-// stop_sequence and usage. sjson appends added keys at the object tail, so
-// the overlay reorders once at exit. Keys outside the list keep their
-// original relative order at the end; nested objects are untouched.
+// Bedrock messages-format responses (awsb/lyy captures 2026-12-23): the id
+// leads and stop_details sits between stop_reason and stop_sequence. sjson
+// appends added keys at the object tail, so the overlay reorders once at
+// exit. Keys outside the list keep their original relative order at the
+// end; nested objects are untouched.
 var bedrockTopLevelKeyOrder = []string{
-	"model", "id", "type", "role", "content", "container",
-	"stop_reason", "stop_sequence", "stop_details", "usage",
+	"id", "type", "role", "container", "content", "model",
+	"stop_reason", "stop_details", "stop_sequence", "usage",
 }
 
 func reorderTopLevelJSON(data []byte) []byte {
@@ -729,7 +758,12 @@ func bedrockOverlayBody(data []byte) []byte {
 	if !gjson.GetBytes(data, "stop_details").Exists() {
 		data = setBytes(data, "stop_details", nil)
 	}
-	data = deleteBytes(data, "container")
+	// The 5-5 generation messages-format captures (awsb/lyy 2026-12-23)
+	// carry an explicit null container; dropping the key outright was the
+	// 1119-generation shape.
+	if !gjson.GetBytes(data, "container").Exists() {
+		data = setBytes(data, "container", nil)
+	}
 	// req_id is a number-pool-private field appended to the response JSON by
 	// the upstream relay; real Bedrock responses never carry it.
 	data = deleteBytes(data, "req_id")
@@ -773,7 +807,9 @@ func bedrockOverlayStreamEvent(data string, eventType string) string {
 		if !gjson.Get(data, "message.stop_details").Exists() {
 			data = setStr(data, "message.stop_details", nil)
 		}
-		data = deleteStr(data, "message.container")
+		if !gjson.Get(data, "message.container").Exists() {
+			data = setStr(data, "message.container", nil)
+		}
 		data = deleteStr(data, "message.req_id")
 		// Bedrock streaming usage carries none of these keys at all.
 		data = deleteStr(data, "message.usage.inference_geo")

@@ -399,9 +399,10 @@ func TestBedrockOverlayTopLevelKeyOrder(t *testing.T) {
 		return true
 	})
 	assert.Equal(t, []string{
-		"model", "id", "type", "role", "content",
-		"stop_reason", "stop_sequence", "stop_details", "usage",
-	}, keys, "stop_details reordered before usage; container stays deleted for the Bedrock format")
+		"id", "type", "role", "container", "content", "model",
+		"stop_reason", "stop_details", "stop_sequence", "usage",
+	}, keys, "5-5 generation messages-format order; container and stop_details added as nulls")
+	assert.Equal(t, gjson.Null, gjson.GetBytes(result, "container").Type, "container present as null")
 	assert.True(t, strings.HasPrefix(gjson.GetBytes(result, "id").String(), "msg_bdrk_"))
 }
 
@@ -1242,12 +1243,12 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 }
 
 // TestOfficialClaudeSignatureCompactModels covers the 5-5 series and the
-// fable models: the viper3 reference signs them in the compact envelope -
+// fable models: the 2026-12-23 captures sign them in the compact envelope -
 // top-level field 1 = 4 (the CAQS prefix) and a header of fields 1 (=36),
-// 3, 7 and 8 only. The official profile issues that shape whatever layout
-// the original carries (older partitions send a compact header, the
-// e7b3c94d partition a full one); the AWSB profile and unlisted models
-// keep passing them through.
+// 3, 7 and 8, plus the field 2 flag on the Bedrock side. Both profiles
+// issue their compact shape whatever layout the original carries (older
+// partitions send a compact header, the e7b3c94d partition a full one);
+// unlisted models keep passing through.
 func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
 	now := time.Unix(1797385408, 0)
 	store := awsbTestStore{}
@@ -1323,8 +1324,30 @@ func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
 		assert.Equal(t, awsbFixtureOpus5, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
 	})
 
-	t.Run("awsb profile passes compact through", func(t *testing.T) {
-		assert.Equal(t, sig, issueClaudeSignature(sig, "claude-opus-5-5", now, sigProfileAWSB, nil))
+	t.Run("awsb profile issues the Bedrock compact shape", func(t *testing.T) {
+		// The 2026-12-23 awsb/lyy captures sign the 5-5 series in the compact
+		// envelope with the header field 2 flag the first-party captures omit.
+		issued := issueClaudeSignature(sig, "claude-opus-5-5", now, sigProfileAWSB, nil)
+		require.NotEqual(t, sig, issued, "listed compact model is issued under the AWSB profile")
+		assert.True(t, strings.HasPrefix(issued, "CAQS"), "compact envelope starts with the CAQS prefix")
+		dec, err := base64.StdEncoding.DecodeString(issued)
+		require.NoError(t, err)
+		top := walkSignatureTop(t, dec)
+		assert.EqualValues(t, 4, top["f1"].varint, "top-level envelope type is 4")
+		assert.EqualValues(t, 1, top["f3"].varint)
+		innerF := walkSignatureInner(t, top["f2"].bytes)
+		issuedHeader := walkSignatureHeader(t, innerF["f1"].bytes)
+		assert.EqualValues(t, 36, issuedHeader["f1"].varint, "compact header version is 36")
+		assert.EqualValues(t, 1, issuedHeader["f2"].varint, "Bedrock compact header carries the field 2 flag")
+		assert.EqualValues(t, 2, issuedHeader["f3"].varint)
+		assert.EqualValues(t, 1, issuedHeader["f7"].varint)
+		assert.Equal(t, "thinking", issuedHeader["f8"].text)
+		for _, absent := range []string{"f5", "f6", "f10", "f11", "f19", "f21", "f24", "f27", "f28"} {
+			assert.NotContains(t, issuedHeader, absent, "Bedrock compact header omits "+absent)
+		}
+
+		restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+		assert.Equal(t, sig, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
 	})
 
 	t.Run("unlisted model passes through", func(t *testing.T) {
