@@ -343,7 +343,7 @@ const SENSITIVE_FORM_FIELDS = [
   'official_claude_message_id',
   'normalize_claude_tools',
   'force_bedrock_format',
-thinking_to_content',
+  'thinking_to_content',
   'proxy',
   'http_protocol',
   'http2_connection_shards',
