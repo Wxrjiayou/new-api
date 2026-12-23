@@ -636,10 +636,12 @@ func TestAWSClaudeSignatureIssueAndRestore(t *testing.T) {
 			assert.Equal(t, tc.expectF6, header["f6"].text, "header field 6 mapped")
 			assert.Equal(t, 12, len(header["f11"].text), "field 11 is twelve digits")
 			assert.Equal(t, "thinking", header["f8"].text)
-			// The trimmed fixtures carry no field 21, so the issuer falls
-			// back to now; copying a real issuance time is covered by
+			// The trimmed fixtures carry no field 21, so the resolved time
+			// is now and the fresh-age window backdates it 5-10 seconds;
+			// copying a real issuance time is covered by
 			// TestOfficialClaudeSignatureEdgeCases.
-			assert.EqualValues(t, 1797385408, header["f21"].varint)
+			assert.GreaterOrEqual(t, header["f21"].varint, uint64(now.Unix()-10))
+			assert.LessOrEqual(t, header["f21"].varint, uint64(now.Unix()-5))
 			switch tc.name {
 			case "sonnet-4-6":
 				assert.Contains(t, header, "f14", "tier A carries field 14")
@@ -874,10 +876,12 @@ func TestOfficialClaudeSignatureIssueAndRestore(t *testing.T) {
 			require.Contains(t, header, "f19", "official header carries the model-name container")
 			f19 := walkProtoFields(t, header["f19"].bytes)
 			assert.Equal(t, tc.expectF6, string(f19[1].bytes), "field 19 repeats the model name")
-			// The trimmed fixtures carry no field 21, so the issuer falls
-			// back to now; copying a real issuance time is covered by
+			// The trimmed fixtures carry no field 21, so the resolved time
+			// is now and the fresh-age window backdates it 5-10 seconds;
+			// copying a real issuance time is covered by
 			// TestOfficialClaudeSignatureEdgeCases.
-			assert.EqualValues(t, 1797385408, header["f21"].varint)
+			assert.GreaterOrEqual(t, header["f21"].varint, uint64(now.Unix()-10))
+			assert.LessOrEqual(t, header["f21"].varint, uint64(now.Unix()-5))
 			for _, absent := range []string{"f14", "f15", "f17", "f22", "f28"} {
 				assert.NotContains(t, header, absent, "official header omits "+absent)
 			}
@@ -985,13 +989,18 @@ func TestOfficialClaudeSignatureEdgeCases(t *testing.T) {
 			header := walkSignatureHeader(t, walkSignatureInner(t, walkSignatureTop(t, raw)["f2"].bytes)["f1"].bytes)
 			return header["f21"].varint
 		}
+		inWindow := func(v uint64) bool {
+			return v >= uint64(now.Unix()-f21FreshAgeMaxSeconds) && v <= uint64(now.Unix()-f21FreshAgeMinSeconds)
+		}
 		plausible := now.Unix() - 42
 		assert.EqualValues(t, plausible, issuedF21Of(build(&plausible)), "plausible original issuance time is copied")
-		assert.EqualValues(t, now.Unix(), issuedF21Of(build(nil)), "missing field 21 falls back to now")
+		assert.True(t, inWindow(issuedF21Of(build(nil))), "missing field 21 lands in the fresh-age window")
+		fresh := now.Unix() - 2
+		assert.True(t, inWindow(issuedF21Of(build(&fresh))), "a near-zero-age copy is backdated into the window")
 		future := now.Unix() + 86400
-		assert.EqualValues(t, now.Unix(), issuedF21Of(build(&future)), "far-future field 21 falls back to now")
+		assert.True(t, inWindow(issuedF21Of(build(&future))), "far-future field 21 lands in the window")
 		stale := now.Unix() - 86400*30
-		assert.EqualValues(t, now.Unix(), issuedF21Of(build(&stale)), "far-past field 21 falls back to now")
+		assert.True(t, inWindow(issuedF21Of(build(&stale))), "far-past field 21 lands in the window")
 	})
 
 	t.Run("store failure keeps original", func(t *testing.T) {
@@ -1058,7 +1067,7 @@ func TestOfficialClaudeSignatureCompactModels(t *testing.T) {
 		return innerF
 	}
 
-	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"} {
+	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"} {
 		t.Run("official issues compact for "+model, func(t *testing.T) {
 			issued := issueClaudeSignature(sig, model, now, sigProfileOfficial, nil)
 			require.NotEqual(t, sig, issued, "listed compact model is issued")
@@ -1162,6 +1171,97 @@ func TestOfficialClaudeSignatureViperExtensions(t *testing.T) {
 			assert.Equal(t, original, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
 		})
 	}
+
+	t.Run("claude-fable-5 native shape issues the viper3 reference", func(t *testing.T) {
+		// The live 5000 upstream passes fable-5 through in its native
+		// shape: CAIS envelope, header version 16, a per-signature random
+		// nonce in field 11, and no f19/f21/f24/f27. The official issuer
+		// rebuilds it as the viper3 reference: version 36, the fixed
+		// organization UUID, and the full extension set.
+		header := appendInt(nil, 1, 16)
+		header = appendInt(header, 3, 2)
+		f5 := randBytes(64)
+		header = appendLenDelim(header, 5, f5)
+		header = appendString(header, 6, "claude-fable-5")
+		header = appendInt(header, 7, 1)
+		header = appendString(header, 8, "thinking")
+		header = appendString(header, 11, "11e040ff-1cf2-4b2a-9ce3-5a3af1c9941c")
+		inner := appendLenDelim(nil, 1, header)
+		inner = appendLenDelim(inner, 2, randBytes(12))
+		inner = appendLenDelim(inner, 3, randBytes(12))
+		inner = appendLenDelim(inner, 4, randBytes(48))
+		inner = appendLenDelim(inner, 5, randBytes(96))
+		raw := appendInt(nil, 1, 2)
+		raw = appendLenDelim(raw, 2, inner)
+		raw = appendInt(raw, 3, 1)
+		original := base64.StdEncoding.EncodeToString(raw)
+
+		issued := issueClaudeSignature(original, "", now, sigProfileOfficial, nil)
+		require.NotEqual(t, original, issued)
+		assert.True(t, strings.HasPrefix(issued, "CAIS"), "fable-5 keeps the CAIS envelope")
+
+		dec, err := base64.StdEncoding.DecodeString(issued)
+		require.NoError(t, err)
+		top := walkSignatureTop(t, dec)
+		assert.EqualValues(t, 2, top["f1"].varint, "top-level envelope type is 2")
+		issuedHeader := walkSignatureHeader(t, walkSignatureInner(t, top["f2"].bytes)["f1"].bytes)
+		assert.EqualValues(t, 36, issuedHeader["f1"].varint, "native version 16 becomes the reference version 36")
+		assert.EqualValues(t, 2, issuedHeader["f3"].varint)
+		assert.Equal(t, f5, issuedHeader["f5"].bytes, "field 5 copies the original")
+		assert.Equal(t, "claude-fable-5", issuedHeader["f6"].text)
+		assert.EqualValues(t, 1, issuedHeader["f7"].varint)
+		assert.Equal(t, "thinking", issuedHeader["f8"].text)
+		assert.NotContains(t, issuedHeader, "f10", "only opus-5 carries the codename field")
+		assert.Equal(t, officialSignatureOrgUUID, issuedHeader["f11"].text, "the native per-signature nonce becomes the fixed organization UUID")
+		require.Contains(t, issuedHeader, "f19")
+		f19 := walkProtoFields(t, issuedHeader["f19"].bytes)
+		assert.Equal(t, "claude-fable-5", string(f19[1].bytes), "field 19 repeats the model name")
+		assert.GreaterOrEqual(t, issuedHeader["f21"].varint, uint64(now.Unix()-10), "no original field 21 lands in the fresh-age window")
+		assert.LessOrEqual(t, issuedHeader["f21"].varint, uint64(now.Unix()-5))
+		assert.Equal(t, officialF24, issuedHeader["f24"].bytes)
+		assert.Equal(t, officialF27, issuedHeader["f27"].bytes)
+		assert.NotContains(t, issuedHeader, "f28")
+
+		restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+		assert.Equal(t, original, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
+	})
+
+	t.Run("table model with a compact original issues full by served name", func(t *testing.T) {
+		// The model-name fallback: a header without field 6 still signs
+		// when the served model names a table entry.
+		header := appendInt(nil, 1, 20)
+		header = appendInt(header, 3, 2)
+		header = appendInt(header, 7, 1)
+		header = appendString(header, 8, "thinking")
+		inner := appendLenDelim(nil, 1, header)
+		inner = appendLenDelim(inner, 2, randBytes(12))
+		inner = appendLenDelim(inner, 3, randBytes(12))
+		inner = appendLenDelim(inner, 4, randBytes(48))
+		inner = appendLenDelim(inner, 5, randBytes(96))
+		raw := appendInt(nil, 1, 4)
+		raw = appendLenDelim(raw, 2, inner)
+		raw = appendInt(raw, 3, 1)
+		original := base64.StdEncoding.EncodeToString(raw)
+
+		issued := issueClaudeSignature(original, "claude-opus-4-7", now, sigProfileOfficial, nil)
+		require.NotEqual(t, original, issued)
+
+		dec, err := base64.StdEncoding.DecodeString(issued)
+		require.NoError(t, err)
+		top := walkSignatureTop(t, dec)
+		assert.NotContains(t, top, "f1", "opus-4-7 carries no envelope type number")
+		issuedHeader := walkSignatureHeader(t, walkSignatureInner(t, top["f2"].bytes)["f1"].bytes)
+		assert.EqualValues(t, 36, issuedHeader["f1"].varint)
+		assert.Equal(t, "claude-opus-4-7", issuedHeader["f6"].text, "field 6 names the served model")
+		assert.EqualValues(t, 0, issuedHeader["f7"].varint, "field 7 comes from the table entry")
+		assert.NotContains(t, issuedHeader, "f5", "compact originals carry no digest to copy")
+		for _, absent := range []string{"f24", "f27", "f28"} {
+			assert.NotContains(t, issuedHeader, absent)
+		}
+
+		restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + issued + `"}]}]}`))
+		assert.Equal(t, original, gjson.GetBytes(restored, "messages.0.content.0.signature").String(), "restore round-trips byte-for-byte")
+	})
 }
 
 func TestSignatureProfileSelection(t *testing.T) {

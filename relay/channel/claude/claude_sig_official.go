@@ -101,8 +101,15 @@ var (
 // officialHeaderExtras carries the viper3 extension fields for one
 // full-header model, keyed by the public model name (the table key and
 // the original signature's field 6). The zero value adds nothing, so
-// models absent from the map issue the base official shape.
+// models absent from the map issue the base official shape. A map entry
+// for a model without a bedrockModelTable entry (fable-5: no Bedrock
+// reference captures) makes the official issuer sign it from the viper3
+// shape alone, using headerF7 below; the AWSB issuer never consults this
+// map and keeps passing such models through.
 type officialHeaderExtras struct {
+	// headerF7 is the header field 7 value for models known only from the
+	// viper3 captures (no Bedrock table entry).
+	headerF7 uint64
 	// f10 is the plaintext internal model codename; only opus-5 carries
 	// one in the viper3 captures (MYCRO_MODEL_HEDGEHOG). Unlike the
 	// Bedrock wireF6 codenames this is a first-party field of the newer
@@ -126,6 +133,13 @@ var officialModelExtras = map[string]officialHeaderExtras{
 	"claude-opus-5":   {f10: "MYCRO_MODEL_HEDGEHOG", f24: officialF24, f27: officialF27, outerF1: 2, hasOuterF1: true},
 	"claude-sonnet-5": {f24: officialF24, f27: officialF27},
 	"claude-opus-4-6": {f28: 1, hasF28: true},
+	// fable-5 has no Bedrock reference: the official issuer signs it from
+	// the viper3 capture alone (CAIS envelope, f24/f27, field 7 = 1, no
+	// field 10). The live 5000 upstream passes its native shape through
+	// today: header version 16, a per-signature random nonce in field 11
+	// and no f19/f21/f24/f27 - all of which this entry replaces with the
+	// reference shape.
+	"claude-fable-5": {headerF7: 1, f24: officialF24, f27: officialF27, outerF1: 2, hasOuterF1: true},
 }
 
 // buildOfficialHeader assembles the plaintext header for one issued
@@ -184,18 +198,22 @@ func buildOfficialCompactHeader(f7 uint64) []byte {
 }
 
 // officialCompactModels lists the models the viper3 reference signs in
-// the compact envelope - the 5-5 series and fable-5-1/5-2. On an
-// official-switch channel their signatures are issued compact (header
-// fields 1/3/7/8, top-level field 1 = 4) whatever layout the original
-// carries: older upstream partitions send a compact header without field
-// 6, the e7b3c94d partition sends a full header, and the issued form
-// follows the reference either way. The map value is the header field 7
-// the captures show (1 for all five). The AWSB issuer never consults this
-// map: there are no Bedrock reference captures for these models, so AWSB
-// channels keep passing their signatures through untouched.
+// the compact envelope - the 5-5 series, the 5-6 series (appended to the
+// viper3 captures on 2026-12-23, same compact shape) and fable-5-1/5-2.
+// On an official-switch channel their signatures are issued compact
+// (header fields 1/3/7/8, top-level field 1 = 4) whatever layout the
+// original carries: older upstream partitions send a compact header
+// without field 6, the e7b3c94d partition sends a full header, and the
+// issued form follows the reference either way. The map value is the
+// header field 7 the captures show (1 for all of them). The AWSB issuer
+// never consults this map: there are no Bedrock reference captures for
+// these models, so AWSB channels keep passing their signatures through
+// untouched.
 var officialCompactModels = map[string]uint64{
 	"claude-opus-5-5":   1,
 	"claude-sonnet-5-5": 1,
+	"claude-opus-5-6":   1,
+	"claude-sonnet-5-6": 1,
 	"claude-haiku-5-5":  1,
 	"claude-fable-5-1":  1,
 	"claude-fable-5-2":  1,
@@ -207,10 +225,13 @@ var officialCompactModels = map[string]uint64{
 // the original length carrying the origin tags and the conversation prefix
 // binding. Compact-envelope models (officialCompactModels, matched on the
 // served model name or the original's field 6) get the compact header and
-// the top-level field 1 = 4 envelope; every other model needs a field 6
-// table hit and gets the full header with its viper3 extensions and
-// envelope. ok is false whenever anything about the input does not fit
-// the expected shape.
+// the top-level field 1 = 4 envelope. Every other model is keyed by the
+// original's field 6, or the served model name when the original header
+// carries none: a bedrockModelTable hit signs the base shape with its
+// officialModelExtras extensions, and a model known only to
+// officialModelExtras (fable-5, no Bedrock reference) signs from the
+// viper3 shape alone. Anything matching neither passes through. ok is
+// false whenever the input does not fit the expected shape.
 func issueOfficialSignature(sig, model string, now time.Time, bindDigest []byte) (string, bool) {
 	raw, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
@@ -231,15 +252,19 @@ func issueOfficialSignature(sig, model string, now time.Time, bindDigest []byte)
 		header = buildOfficialCompactHeader(f7)
 		outerF1, hasOuterF1 = officialCompactOuterF1, true
 	} else {
+		name := parts.headerF6
 		if !parts.headerF6Seen {
-			return "", false
+			name = model
 		}
-		entry, found := bedrockModelTable[parts.headerF6]
+		extras, official := officialModelExtras[name]
+		entry, found := bedrockModelTable[name]
 		if !found {
-			return "", false
+			if !official {
+				return "", false
+			}
+			entry = bedrockModelEntry{headerF7: extras.headerF7}
 		}
-		extras := officialModelExtras[parts.headerF6]
-		header = buildOfficialHeader(entry, extras, parts.headerF6, parts.headerF5, issuedF21(parts, now))
+		header = buildOfficialHeader(entry, extras, name, parts.headerF5, issuedF21(parts, now))
 		outerF1, hasOuterF1 = extras.outerF1, extras.hasOuterF1
 	}
 	inner := appendLenDelim(nil, 1, header)

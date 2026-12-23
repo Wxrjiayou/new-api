@@ -400,24 +400,40 @@ func appendInt(dst []byte, fieldNum uint64, value uint64) []byte {
 // issuedF21 bounds how far the original signature's field 21 may deviate
 // from the gateway clock before it is treated as anomalous. A genuine
 // issuance timestamp trails the gateway clock by seconds to minutes.
+//
+// The fresh-age window is how far back a too-fresh resolved timestamp is
+// dated: first-party captures sign at response completion, so a verbatim
+// copy (or the fallback) reaches the client with a near-zero signature
+// age - the "too perfect" zero-age fingerprint. The genuine reference
+// channel measures seconds of age at capture, so a resolved timestamp
+// fresher than the window is backdated to a random point inside it.
 const (
 	f21CopyFutureTolerance = 5 * time.Minute
 	f21CopyPastTolerance   = time.Hour
+	f21FreshAgeMinSeconds  = 5
+	f21FreshAgeMaxSeconds  = 10
 )
 
 // issuedF21 returns the field 21 value for one issued signature: the
 // original signature's issuance timestamp when present and plausible, so
 // the issued form carries the real upstream issuance moment instead of the
-// gateway's response-completion time; otherwise the current time.
+// gateway's response-completion time; otherwise the current time. A
+// resolved timestamp less than f21FreshAgeMinSeconds old is backdated to a
+// random moment f21FreshAgeMinSeconds..f21FreshAgeMaxSeconds before now;
+// older copies (an upstream that signed mid-stream) stay untouched.
 func issuedF21(parts signatureParts, now time.Time) int64 {
-	if !parts.headerF21Seen {
-		return now.Unix()
+	resolved := now.Unix()
+	if parts.headerF21Seen {
+		delta := now.Unix() - int64(parts.headerF21)
+		if delta >= -int64(f21CopyFutureTolerance/time.Second) && delta <= int64(f21CopyPastTolerance/time.Second) {
+			resolved = int64(parts.headerF21)
+		}
 	}
-	delta := now.Unix() - int64(parts.headerF21)
-	if delta < -int64(f21CopyFutureTolerance/time.Second) || delta > int64(f21CopyPastTolerance/time.Second) {
-		return now.Unix()
+	if now.Unix()-resolved >= f21FreshAgeMinSeconds {
+		return resolved
 	}
-	return int64(parts.headerF21)
+	span := uint64(f21FreshAgeMaxSeconds - f21FreshAgeMinSeconds + 1)
+	return now.Unix() - int64(binary.BigEndian.Uint64(randBytes(8))%span) - f21FreshAgeMinSeconds
 }
 
 // buildBedrockHeader assembles the plaintext header for one issued
