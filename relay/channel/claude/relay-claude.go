@@ -96,7 +96,11 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+		apiErr := types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+		if shouldBedrockFormat(info) {
+			apiErr = WrapBedrockRequestError(apiErr)
+		}
+		return apiErr
 	}
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
@@ -111,6 +115,12 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		info.StreamStatus.MarkCompleted()
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
+		if shouldBedrockFormat(info) && claudeResponse.Type == "ping" {
+			// Real Bedrock SSE never emits ping events; forwarding the
+			// upstream's keepalive pings is a first-party fingerprint
+			// (1117/1118 dual-reference captures show ping=0).
+			return nil
+		}
 		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
 
 		if claudeResponse.Type == "message_start" {
@@ -123,7 +133,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 		if shouldNormalizeBody(info) {
-			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
+			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature, shouldBedrockFormat(info))
 		}
 		data = stripClaudeStreamUpstreamReqID(data)
 		if info.ChannelMeta != nil && info.ChannelSetting.OfficialClaudeMessageID && claudeResponse.Type == "message_start" {
@@ -131,6 +141,13 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		if profile := signatureProfile(info); profile != sigProfileNone {
 			data = issueClaudeStreamSignature(data, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
+		}
+		if shouldBedrockFormat(info) {
+			if claudeResponse.Type == "message_stop" {
+				data = buildBedrockMessageStopFromInfo(info, claudeInfo)
+			} else {
+				data = bedrockOverlayStreamEvent(data, claudeResponse.Type)
+			}
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
@@ -404,6 +421,23 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	return claudeInfo.Usage, nil
 }
 
+func buildBedrockMessageStopFromInfo(info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) string {
+	var inputTokens, outputTokens, cacheRead, cacheWrite int
+	if claudeInfo != nil && claudeInfo.Usage != nil {
+		inputTokens = claudeInfo.Usage.PromptTokens
+		outputTokens = claudeInfo.Usage.CompletionTokens
+		cacheRead = claudeInfo.Usage.PromptTokensDetails.CachedTokens
+		cacheWrite = claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens
+	}
+	now := time.Now()
+	totalMs := now.Sub(info.StartTime).Milliseconds()
+	var firstByteMs int64
+	if info.HasSendResponse() {
+		firstByteMs = info.FirstResponseTime.Sub(info.StartTime).Milliseconds()
+	}
+	return bedrockMessageStop(inputTokens, outputTokens, cacheRead, cacheWrite, firstByteMs, totalMs)
+}
+
 // closeTruncatedClaudeStream ends a Claude stream that the upstream cut off
 // after output started: without message_stop, clients such as Claude Code
 // treat the reply as failed. Idle timeouts and client disconnects are left alone.
@@ -425,11 +459,18 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 	if !claudeInfo.Done {
 		delta := fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":%d}}`, claudeInfo.Usage.CompletionTokens)
 		if shouldNormalizeBody(info) {
-			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
+			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature, shouldBedrockFormat(info))
+		}
+		if shouldBedrockFormat(info) {
+			delta = bedrockOverlayStreamEvent(delta, "message_delta")
 		}
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_delta"}, delta)
 	}
-	helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_stop"}, `{"type":"message_stop"}`)
+	msgStop := `{"type":"message_stop"}`
+	if shouldBedrockFormat(info) {
+		msgStop = buildBedrockMessageStopFromInfo(info, claudeInfo)
+	}
+	helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_stop"}, msgStop)
 }
 
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
@@ -439,7 +480,11 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+		apiErr := types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+		if shouldBedrockFormat(info) {
+			apiErr = WrapBedrockRequestError(apiErr)
+		}
+		return apiErr
 	}
 	info.ObserveResponseModel(claudeResponse.Model)
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
@@ -494,7 +539,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	case types.RelayFormatClaude:
 		if shouldNormalizeBody(info) {
-			responseData = normalizeClaudeBody(data, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
+			responseData = normalizeClaudeBody(data, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature, shouldBedrockFormat(info))
 		} else {
 			responseData = data
 		}
@@ -504,6 +549,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		if profile := signatureProfile(info); profile != sigProfileNone {
 			responseData = issueClaudeBodySignatures(responseData, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
+		}
+		if shouldBedrockFormat(info) {
+			responseData = bedrockOverlayBody(responseData)
 		}
 	case types.RelayFormatGemini:
 		{

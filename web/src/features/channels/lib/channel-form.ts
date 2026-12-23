@@ -269,6 +269,8 @@ export const channelFormSchema = z
     awsb_claude_signature: z.boolean().optional(),
     official_claude_signature: z.boolean().optional(),
     official_claude_message_id: z.boolean().optional(),
+    normalize_claude_tools: z.boolean().optional(),
+    force_bedrock_format: z.boolean().optional(),
     thinking_to_content: z.boolean().optional(),
     proxy: z
       .string()
@@ -481,6 +483,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   awsb_claude_signature: false,
   official_claude_signature: false,
   official_claude_message_id: false,
+  normalize_claude_tools: false,
+  force_bedrock_format: false,
   thinking_to_content: false,
   proxy: '',
   http_protocol: HTTP_PROTOCOL_AUTO,
@@ -538,6 +542,7 @@ export function transformChannelToFormDefaults(
     awsb_claude_signature: false,
     official_claude_signature: false,
     official_claude_message_id: false,
+    normalize_claude_tools: false,
     thinking_to_content: false,
     proxy: '',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
@@ -571,6 +576,8 @@ export function transformChannelToFormDefaults(
         awsb_claude_signature: parsed.awsb_claude_signature === true,
         official_claude_signature: parsed.official_claude_signature === true,
         official_claude_message_id: parsed.official_claude_message_id === true,
+        normalize_claude_tools: parsed.normalize_claude_tools || false,
+        force_bedrock_format: parsed.force_bedrock_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
         proxy: parsed.proxy || '',
         http_protocol: protocol,
@@ -739,6 +746,8 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
       formData.type === 14 && formData.official_claude_message_id === true
         ? true
         : undefined,
+    normalize_claude_tools: formData.normalize_claude_tools || false,
+    force_bedrock_format: formData.force_bedrock_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
     pass_through_body_enabled: formData.pass_through_body_enabled === true,

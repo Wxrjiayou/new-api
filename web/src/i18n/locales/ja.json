@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Normalize Claude Tools": "Claude ツールを正規化",
+    "Force Bedrock Format": "Bedrock 形式を強制",
+    "Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)": "Bedrock がサポートしていないサーバー側ツール (web_search、code_execution など) を拒否",
+    "Rewrite responses to match AWS Bedrock format (ID prefixes, error format, field style)": "レスポンスを AWS Bedrock 形式に書き換え (ID 接頭辞、エラー形式、フィールドスタイル)",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

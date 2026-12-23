@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Normalize Claude Tools": "Chuẩn hóa công cụ Claude",
+    "Force Bedrock Format": "Buộc định dạng Bedrock",
+    "Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)": "Từ chối các công cụ phía máy chủ không được Bedrock hỗ trợ (web_search, code_execution, v.v.)",
+    "Rewrite responses to match AWS Bedrock format (ID prefixes, error format, field style)": "Viết lại phản hồi theo định dạng AWS Bedrock (tiền tố ID, định dạng lỗi, kiểu trường)",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

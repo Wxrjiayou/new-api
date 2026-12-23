@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // upstreamOriginalErrorKey holds the upstream error NormalizeUpstreamError
@@ -296,6 +298,9 @@ func NormalizeUpstreamError(c *gin.Context, info *relaycommon.RelayInfo, apiErr 
 	if overloaded {
 		common.SetContextKey(c, upstreamOverloadedErrorKey, normalized)
 	}
+	if info.ChannelMeta != nil && info.ChannelSetting.ForceBedrockFormat {
+		normalized = wrapBedrockErrorFormat(normalized)
+	}
 	return normalized
 }
 
@@ -368,4 +373,83 @@ func redactUpstreamErrorMessage(apiErr *types.NewAPIError) *types.NewAPIError {
 		return apiErr
 	}
 	return &redacted
+}
+
+func bedrockExceptionType(status int) string {
+	switch {
+	case status == http.StatusBadRequest:
+		return "ValidationException"
+	case status == http.StatusForbidden || status == http.StatusUnauthorized:
+		return "AccessDeniedException"
+	case status == http.StatusNotFound:
+		return "ResourceNotFoundException"
+	case status == http.StatusTooManyRequests:
+		return "ThrottlingException"
+	case status >= 500:
+		return "InternalServerException"
+	default:
+		return "ValidationException"
+	}
+}
+
+func wrapBedrockErrorFormat(apiErr *types.NewAPIError) *types.NewAPIError {
+	if apiErr == nil {
+		return nil
+	}
+	// Errors already wrapped elsewhere in the relay pipeline (or by a
+	// Bedrock-format upstream) keep their SDK shell — never nest it twice —
+	// but still get the leading operation prefix the Bedrock SDK emits.
+	alreadyBedrock := strings.Contains(apiErr.Error(), "operation error Bedrock Runtime")
+	var bedrockMsg string
+	if alreadyBedrock {
+		bedrockMsg = apiErr.Error()
+		// The leading wrap names the same operation the SDK shell carries;
+		// the streaming operation contains the plain one as a substring.
+		if strings.Contains(bedrockMsg, "operation error Bedrock Runtime: InvokeModelWithResponseStream") {
+			if !strings.HasPrefix(bedrockMsg, "InvokeModelWithResponseStream: ") {
+				bedrockMsg = "InvokeModelWithResponseStream: " + bedrockMsg
+			}
+		} else if !strings.HasPrefix(bedrockMsg, "InvokeModel: ") {
+			bedrockMsg = "InvokeModel: " + bedrockMsg
+		}
+	} else {
+		requestID := uuid.New().String()
+		exType := bedrockExceptionType(apiErr.StatusCode)
+		bedrockMsg = fmt.Sprintf("InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: %d, RequestID: %s, %s: %s",
+			apiErr.StatusCode, requestID, exType, apiErr.Error())
+	}
+	// XDM/XJB-class gateways surface the internal AWS invoke error code for
+	// Bedrock 400s; mirror it instead of the status-mapped official type.
+	// Other statuses keep the documented Claude error types.
+	is400 := apiErr.StatusCode == http.StatusBadRequest
+	if bedrockMsg == apiErr.Error() && !is400 {
+		return apiErr
+	}
+	wrapped := *apiErr
+	wrapped.Err = errors.New(bedrockMsg)
+	switch relayErr := apiErr.RelayError.(type) {
+	case types.OpenAIError:
+		relayErr.Message = bedrockMsg
+		if is400 {
+			relayErr.Type = "aws_invoke_error"
+			relayErr.Code = "aws_invoke_error"
+		}
+		wrapped.RelayError = relayErr
+	case types.ClaudeError:
+		relayErr.Message = bedrockMsg
+		if is400 {
+			relayErr.Type = "aws_invoke_error"
+		}
+		wrapped.RelayError = relayErr
+	default:
+		claudeErr := types.ClaudeError{Message: bedrockMsg}
+		if is400 {
+			claudeErr.Type = "aws_invoke_error"
+		}
+		wrapped.RelayError = claudeErr
+	}
+	if is400 {
+		wrapped.SetPreserveClaudeErrorType()
+	}
+	return &wrapped
 }

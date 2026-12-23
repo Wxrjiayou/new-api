@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -34,7 +35,38 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
-	if request.MaxTokens != nil && *request.MaxTokens == 0 {
+	if shouldNormalizeTools(info) {
+		if apiErr := rejectUnsupportedServerTools(request); apiErr != nil {
+			if shouldBedrockFormat(info) {
+				apiErr = WrapBedrockRequestError(apiErr)
+			}
+			return nil, apiErr
+		}
+	}
+	if shouldBedrockFormat(info) {
+		// Must run before the explicit-zero rewrite below, and the SDK shell
+		// must name the operation the request shape actually invokes.
+		// fallbacks has no DTO home, so the raw body is the only place it
+		// can still be seen; a storage failure degrades to no-fallbacks
+		// (today's pass-through behaviour) instead of a false rejection.
+		var rawBody []byte
+		if storage, err := common.GetBodyStorage(c); err == nil {
+			rawBody, _ = storage.Bytes()
+		}
+		if apiErr := rejectBedrockIncompatibleParams(request, rawBody); apiErr != nil {
+			return nil, wrapBedrockRequestError(apiErr, bedrockRequestOperation(request))
+		}
+		if apiErr := rejectUnsupportedImageMediaTypes(request); apiErr != nil {
+			return nil, WrapBedrockRequestError(apiErr)
+		}
+		restoreBedrockIDs(request)
+	}
+	// An explicit max_tokens of 0 behaves as unset for thinking-model
+	// application; after that, Bedrock format maps it back to 1 (real
+	// Bedrock stops at one token) while other formats take the configured
+	// default below.
+	explicitZero := request.MaxTokens != nil && *request.MaxTokens == 0
+	if explicitZero {
 		request.MaxTokens = nil
 	}
 	if err := relayconvert.ApplyClaudeThinkingModel(request, info); err != nil {
@@ -48,8 +80,26 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		request.Thinking.BlockBinding = original.Thinking.BlockBinding
 	}
 	if request.MaxTokens == nil {
-		defaultMaxTokens := uint(model_setting.GetClaudeSettings().GetDefaultMaxTokens(request.Model))
-		request.MaxTokens = &defaultMaxTokens
+		if explicitZero && shouldBedrockFormat(info) {
+			one := uint(1)
+			request.MaxTokens = &one
+		} else {
+			defaultMaxTokens := uint(model_setting.GetClaudeSettings().GetDefaultMaxTokens(request.Model))
+			request.MaxTokens = &defaultMaxTokens
+		}
+	}
+	if shouldBedrockFormat(info) && request.MaxTokens != nil {
+		// Bedrock clamps an over-model-limit max_tokens and still returns
+		// 200; MAX would 400 with a first-party limit number in the message.
+		// The per-model default table doubles as the clamp ceiling — keep it
+		// aligned with the Bedrock model card (e.g. 64000 for Sonnet 4.6).
+		if limit := model_setting.GetClaudeSettings().GetDefaultMaxTokens(request.Model); limit > 0 && int(*request.MaxTokens) > limit {
+			clamped := uint(limit)
+			request.MaxTokens = &clamped
+		}
+		if apiErr := rejectInvalidThinkingBudget(request); apiErr != nil {
+			return nil, WrapBedrockRequestError(apiErr)
+		}
 	}
 	// ApplyClaudeThinkingModel no longer rewrites request.Model. Do not write
 	// a still-suffixed name back over the entry-normalized UpstreamModelName

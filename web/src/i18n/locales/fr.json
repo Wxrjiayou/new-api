@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Normalize Claude Tools": "Normaliser les outils Claude",
+    "Force Bedrock Format": "Forcer le format Bedrock",
+    "Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)": "Rejeter les outils côté serveur non pris en charge par Bedrock (web_search, code_execution, etc.)",
+    "Rewrite responses to match AWS Bedrock format (ID prefixes, error format, field style)": "Réécrire les réponses au format AWS Bedrock (préfixes d'ID, format d'erreur, style des champs)",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
