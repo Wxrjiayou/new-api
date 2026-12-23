@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -122,9 +123,15 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 		if shouldNormalizeBody(info) {
-			data = normalizeClaudeStreamEvent(data, claudeResponse.Type)
+			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		}
 		data = stripClaudeStreamUpstreamReqID(data)
+		if info.ChannelMeta != nil && info.ChannelSetting.OfficialClaudeMessageID && claudeResponse.Type == "message_start" {
+			data = setStr(data, "message.id", generateClaudeMessageId(time.Now()))
+		}
+		if profile := signatureProfile(info); profile != sigProfileNone {
+			data = issueClaudeStreamSignature(data, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
+		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
@@ -418,7 +425,7 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 	if !claudeInfo.Done {
 		delta := fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":%d}}`, claudeInfo.Usage.CompletionTokens)
 		if shouldNormalizeBody(info) {
-			delta = normalizeClaudeStreamEvent(delta, "message_delta")
+			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		}
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_delta"}, delta)
 	}
@@ -487,11 +494,17 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	case types.RelayFormatClaude:
 		if shouldNormalizeBody(info) {
-			responseData = normalizeClaudeBody(data)
+			responseData = normalizeClaudeBody(data, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		} else {
 			responseData = data
 		}
 		responseData = stripClaudeUpstreamReqID(responseData)
+		if info.ChannelMeta != nil && info.ChannelSetting.OfficialClaudeMessageID {
+			responseData = setBytes(responseData, "id", generateClaudeMessageId(time.Now()))
+		}
+		if profile := signatureProfile(info); profile != sigProfileNone {
+			responseData = issueClaudeBodySignatures(responseData, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
+		}
 	case types.RelayFormatGemini:
 		{
 			convertResult, convertErr := service.ConvertResponse(c, info, types.RelayFormatGemini, &claudeResponse)

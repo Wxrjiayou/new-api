@@ -24,6 +24,24 @@ type ChannelSettings struct {
 	ForceClaudeFormat         bool   `json:"force_claude_format,omitempty"`
 	NormalizeClaudeBody       bool   `json:"normalize_claude_body,omitempty"`
 	NormalizeClaudeHeaders    bool   `json:"normalize_claude_headers,omitempty"`
+	// AWSBClaudeSignature issues freshly generated thinking signatures whose
+	// plaintext header matches the Bedrock-observed shape, storing the
+	// original under the issued one in Redis so later turns can be restored
+	// before forwarding upstream. It requires Redis and cannot be combined
+	// with PassThroughBodyEnabled.
+	AWSBClaudeSignature bool `json:"awsb_claude_signature,omitempty"`
+	// OfficialClaudeSignature issues freshly generated thinking signatures
+	// whose plaintext header matches the official first-party API shape,
+	// storing the original under the issued one in Redis so later turns can
+	// be restored before forwarding upstream. It requires Redis and cannot
+	// be combined with AWSBClaudeSignature or PassThroughBodyEnabled.
+	OfficialClaudeSignature bool `json:"official_claude_signature,omitempty"`
+	// OfficialClaudeMessageID rewrites the response message id into the
+	// official first-party shape - "msg_01" plus a base62 time component
+	// and a random tail - so relays that fabricate purely random ids do not
+	// leak the missing time-sortable structure. Independent of the
+	// normalization and signature switches.
+	OfficialClaudeMessageID bool `json:"official_claude_message_id,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins

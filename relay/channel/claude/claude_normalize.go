@@ -77,6 +77,33 @@ func genRequestID() string {
 	return "req_01" + encodeUint64Base62(ts, 7) + randBase62(15)
 }
 
+// Official message ids are time-sortable base62 strings: a slowly
+// incrementing high component followed by per-message randomness, so ids
+// from the same window share a prefix and later ids sort after earlier
+// ones. The calibration anchors the high component to genuine first-party
+// captures (2026-12-19, prefix "1CiBB") and to the drift observed in
+// independent samples from the following days (~670 seconds per unit);
+// relays that rewrite ids from pure randomness lack both properties.
+const (
+	messageIDRefUnix  = int64(1797687600) // 2026-12-19T13:40:00Z
+	messageIDRefValue = uint64(17806101)  // base62 "1CiBB"
+	messageIDUnitSecs = int64(670)
+	messageIDRandLen  = 17
+)
+
+// generateClaudeMessageId builds a message id in the official shape:
+// "msg_01" plus the five base62 characters of the current time component
+// plus seventeen random base62 characters. A gateway clock behind the
+// anchor keeps the anchor value, so ids never sort backwards.
+func generateClaudeMessageId(now time.Time) string {
+	units := (now.Unix() - messageIDRefUnix) / messageIDUnitSecs
+	value := messageIDRefValue
+	if units > 0 {
+		value += uint64(units)
+	}
+	return "msg_01" + encodeUint64Base62(value, 5) + randBase62(messageIDRandLen)
+}
+
 func deriveOrgID(tokenKey string) string {
 	h := sha256.Sum256([]byte("org:" + tokenKey))
 	h[6] = (h[6] & 0x0F) | 0x40 // UUID version 4
@@ -338,11 +365,48 @@ func stripClaudeStreamUpstreamReqID(data string) string {
 	return deleteStr(data, "message.req_id")
 }
 
+// normalizeCacheCreationUsage aligns the usage object with the official
+// Messages API shape: whenever the flat cache_creation_input_tokens is
+// positive, usage also carries the nested cache_creation breakdown with the
+// two official keys. An existing nested object is rebuilt to exactly those
+// keys (non-official extras drop out, a missing half of the split derives
+// from the flat total); a missing nested object synthesizes the full amount
+// as the five-minute cache. A non-positive flat counter keeps dropping the
+// nested object, matching what the official usage reports for that turn.
+func normalizeCacheCreationUsage(data []byte, usagePath string) []byte {
+	flat := gjson.GetBytes(data, usagePath+".cache_creation_input_tokens")
+	nested := gjson.GetBytes(data, usagePath+".cache_creation")
+	if !nested.Exists() {
+		if flat.Exists() && flat.Int() > 0 {
+			return setBytes(data, usagePath+".cache_creation", map[string]int64{
+				"ephemeral_5m_input_tokens": flat.Int(),
+				"ephemeral_1h_input_tokens": 0,
+			})
+		}
+		return data
+	}
+	if !flat.Exists() || flat.Int() <= 0 {
+		return deleteBytes(data, usagePath+".cache_creation")
+	}
+	five, one := nested.Get("ephemeral_5m_input_tokens"), nested.Get("ephemeral_1h_input_tokens")
+	fiveValue, oneValue := five.Int(), one.Int()
+	switch {
+	case !five.Exists() && !one.Exists():
+		fiveValue, oneValue = flat.Int(), 0
+	case !five.Exists():
+		fiveValue = max(flat.Int()-oneValue, 0)
+	}
+	return setBytes(data, usagePath+".cache_creation", map[string]int64{
+		"ephemeral_5m_input_tokens": fiveValue,
+		"ephemeral_1h_input_tokens": oneValue,
+	})
+}
+
 // normalizeClaudeBody normalizes a non-streaming Claude response body to match
 // official API format: removes Max-specific fields, adds official-only fields.
-func normalizeClaudeBody(data []byte) []byte {
+func normalizeClaudeBody(data []byte, preserveSignature bool) []byte {
 	data = deleteBytes(data, "usage.iterations")
-	data = deleteBytes(data, "usage.cache_creation")
+	data = normalizeCacheCreationUsage(data, "usage")
 	data = deleteBytes(data, "context_management")
 	data = deleteBytes(data, "input_transformations")
 	data = deleteBytes(data, "diagnostics")
@@ -352,6 +416,9 @@ func normalizeClaudeBody(data []byte) []byte {
 	}
 	if !gjson.GetBytes(data, "container").Exists() {
 		data = setBytes(data, "container", nil)
+	}
+	if preserveSignature {
+		return data
 	}
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
 		if value.Get("type").String() == "thinking" && value.Get("signature").String() != "" {
@@ -366,11 +433,11 @@ func normalizeClaudeBody(data []byte) []byte {
 }
 
 // normalizeClaudeStreamEvent normalizes a single SSE event string for streaming.
-func normalizeClaudeStreamEvent(data string, eventType string) string {
+func normalizeClaudeStreamEvent(data string, eventType string, preserveSignature bool) string {
 	switch eventType {
 	case "message_start":
 		data = deleteStr(data, "message.context_management")
-		data = deleteStr(data, "message.usage.cache_creation")
+		data = string(normalizeCacheCreationUsage([]byte(data), "message.usage"))
 		data = deleteStr(data, "message.input_transformations")
 		data = deleteStr(data, "message.diagnostics")
 		data = deleteStr(data, "message.stop_details")
@@ -383,14 +450,14 @@ func normalizeClaudeStreamEvent(data string, eventType string) string {
 	case "message_delta":
 		data = deleteStr(data, "context_management")
 		data = deleteStr(data, "usage.iterations")
-		data = deleteStr(data, "usage.cache_creation")
+		data = string(normalizeCacheCreationUsage([]byte(data), "usage"))
 		data = deleteStr(data, "delta.stop_details")
 		if !gjson.Get(data, "delta.container").Exists() {
 			data = setStr(data, "delta.container", nil)
 		}
 	case "content_block_delta":
 		data = deleteStr(data, "delta.estimated_tokens")
-		if gjson.Get(data, "delta.type").String() == "signature_delta" {
+		if !preserveSignature && gjson.Get(data, "delta.type").String() == "signature_delta" {
 			sig := gjson.Get(data, "delta.signature").String()
 			if cleaned := stripMaxSignatureFields(sig); cleaned != sig {
 				data = setStr(data, "delta.signature", cleaned)
