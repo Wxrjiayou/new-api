@@ -1668,47 +1668,14 @@ test('channel request processing plugins save in their order and a deleted insta
 })
 
 test.each([false, true])(
-  'Claude signature preservation toggles independently of forced formatting when initially %s',
-  async (enabled) => {
-    editingChannel = {
-      ...editingChannel,
-      type: 14,
-      setting: JSON.stringify({
-        force_claude_format: true,
-        preserve_claude_signature: enabled || undefined,
-      }),
-    }
-    const put = vi
-      .spyOn(api, 'put')
-      .mockResolvedValue({ data: { success: true } })
-    const user = userEvent.setup()
-    render(<ConfigurationHarness currentRow={editingChannel} />)
-    await screen.findByDisplayValue('Existing channel')
-    await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
-    const toggle = screen.getByRole('switch', {
-      name: 'Preserve Claude thinking signatures',
-    })
-    expect(toggle).toBeEnabled()
-    expect(toggle).toHaveAttribute('aria-checked', String(enabled))
-    await user.click(toggle)
-    expect(toggle).toHaveAttribute('aria-checked', String(!enabled))
-    expect(screen.getByRole('switch', { name: 'Force Claude Format' })).toBeChecked()
-    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
-    await waitFor(() => expect(put).toHaveBeenCalled())
-    const payload = put.mock.calls[0]?.[1] as { setting: string }
-    const setting = JSON.parse(payload.setting)
-    expect(setting.force_claude_format).toBe(true)
-    expect(setting.preserve_claude_signature).toBe(enabled ? undefined : true)
-  }
-)
-
-test.each([false, true])(
   'Claude signature Bedrock alignment toggles independently when initially %s',
   async (enabled) => {
     editingChannel = {
       ...editingChannel,
       type: 14,
       setting: JSON.stringify({
+        force_claude_format: true,
+        // Legacy removed switch: stored true must not survive a re-save.
         preserve_claude_signature: true,
         awsb_claude_signature: enabled || undefined,
       }),
@@ -1727,14 +1694,13 @@ test.each([false, true])(
     expect(toggle).toHaveAttribute('aria-checked', String(enabled))
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-checked', String(!enabled))
-    expect(
-      screen.getByRole('switch', { name: 'Preserve Claude thinking signatures' })
-    ).toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Force Claude Format' })).toBeChecked()
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalled())
     const payload = put.mock.calls[0]?.[1] as { setting: string }
     const setting = JSON.parse(payload.setting)
-    expect(setting.preserve_claude_signature).toBe(true)
+    expect(setting.force_claude_format).toBe(true)
+    expect(setting).not.toHaveProperty('preserve_claude_signature')
     expect(setting.awsb_claude_signature).toBe(enabled ? undefined : true)
   }
 )

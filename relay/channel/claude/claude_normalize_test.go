@@ -373,10 +373,16 @@ func TestStripMaxSignatureFields(t *testing.T) {
 	})
 }
 
-// The legacy normalizer trims this signature when preservation is disabled.
+// The legacy normalizer trims this signature when no signature switch is on.
 const thinkingSignature = "EowCCqgBCBIYAipAc3duPkzTaEMW0m7JPMbEOEl6zlsI41lphmevbb3tiLZ1C6CywRun1StpGA8ZJIhKFY0Lg9h8qcZdLa6dczh+QzIPY2xhdWRlLW9wdXMtNC02OABCCHRoaW5raW5nWiQ1MDgyMDQ1ZS1kM2ExLTQwYjctOWVkNi05ZDc3ZTQ1MzZlNGZyECoIT/gREtyJulZW+Otv/w+IAQGoAdjn5tUGsAECEgxPNYRGn4nCPdt85VkaDCO0ySHwRXcgRNUrryIwSaUw8dVd+sZg2Cm/QY3NX0rNklBnJ2DytxNqmWh9gKVmOnqIuxIh7hFoiJtmUTr5KhGNz2GMRRrGah8EIe8GxWchexgB"
 
 func TestClaudeThinkingSignatureReplay(t *testing.T) {
+	// The response path issues signatures when Redis is enabled; with no
+	// client in unit tests that store write panics, so disable it here and
+	// assert the pass-through behaviour instead.
+	prev := common.RedisEnabled
+	common.RedisEnabled = false
+	defer func() { common.RedisEnabled = prev }()
 	const model = "claude-opus-4-6"
 	const content = `[{"type":"thinking","thinking":"","signature":"` + thinkingSignature + `"},` +
 		`{"type":"redacted_thinking","data":"AQIDBA=="},` +
@@ -388,7 +394,7 @@ func TestClaudeThinkingSignatureReplay(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	info := makeInfoWithToggles(false, true, false)
 	info.RelayFormat = types.RelayFormatClaude
-	info.ChannelSetting.PreserveClaudeSignature = true
+	info.ChannelSetting.AWSBClaudeSignature = true
 	info.UpstreamModelName = model
 	require.Nil(t, HandleClaudeResponseData(c, info, &ClaudeResponseInfo{}, nil, []byte(body)))
 	blocks := gjson.GetBytes(w.Body.Bytes(), "content")
@@ -414,12 +420,15 @@ func TestClaudeThinkingSignatureReplay(t *testing.T) {
 }
 
 func TestClaudeThinkingSignatureStream(t *testing.T) {
+	prev := common.RedisEnabled
+	common.RedisEnabled = false
+	defer func() { common.RedisEnabled = prev }()
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	info := makeInfoWithToggles(true, false, false)
 	info.RelayFormat = types.RelayFormatClaude
-	info.ChannelSetting.PreserveClaudeSignature = true
+	info.ChannelSetting.AWSBClaudeSignature = true
 	state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
 	events := []string{
 		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + thinkingSignature + `"}}`,
@@ -449,6 +458,9 @@ func TestNormalizeClaudeBodyUnknownSignatures(t *testing.T) {
 }
 
 func TestClaudeSignatureChannelSettings(t *testing.T) {
+	prev := common.RedisEnabled
+	common.RedisEnabled = false
+	defer func() { common.RedisEnabled = prev }()
 	const content = `{"type":"thinking","thinking":"","signature":"` + thinkingSignature + `"}`
 	body := []byte(`{"type":"message","role":"assistant","content":[` + content + `],"context_management":{}}`)
 	for _, tc := range []struct {
@@ -456,9 +468,9 @@ func TestClaudeSignatureChannelSettings(t *testing.T) {
 		normalized, preserved bool
 	}{
 		{"legacy channel", `{"normalize_claude_body":true}`, true, false},
-		{"force format with preservation off", `{"force_claude_format":true,"preserve_claude_signature":false}`, true, false},
-		{"only preserve", `{"preserve_claude_signature":true}`, false, true},
-		{"force format with preservation", `{"force_claude_format":true,"preserve_claude_signature":true}`, true, true},
+		{"force format alone", `{"force_claude_format":true}`, true, false},
+		{"awsb alone", `{"awsb_claude_signature":true}`, false, true},
+		{"force format with awsb alignment", `{"force_claude_format":true,"awsb_claude_signature":true}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()

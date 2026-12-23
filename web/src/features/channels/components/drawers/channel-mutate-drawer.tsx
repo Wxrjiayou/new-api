@@ -338,7 +338,6 @@ const SENSITIVE_FORM_FIELDS = [
   'force_claude_format',
   'normalize_claude_body',
   'normalize_claude_headers',
-  'preserve_claude_signature',
   'awsb_claude_signature',
   'official_claude_signature',
   'official_claude_message_id',
@@ -2210,29 +2209,6 @@ export function ChannelMutateDrawer({
       />
       <FormField
         control={form.control}
-        name='preserve_claude_signature'
-        render={({ field }) => (
-          <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-            <div className='space-y-0.5'>
-              <FormLabel>{t('Preserve Claude thinking signatures')}</FormLabel>
-              <FormDescription>
-                {t(
-                  'Keep upstream signatures unchanged during response normalization so they can be reused in later turns.'
-                )}
-              </FormDescription>
-            </div>
-            <FormControl>
-              <Switch
-                disabled={sensitiveLocked}
-                checked={field.value ?? false}
-                onCheckedChange={field.onChange}
-              />
-            </FormControl>
-          </FormItem>
-        )}
-      />
-      <FormField
-        control={form.control}
         name='awsb_claude_signature'
         render={({ field }) => (
           <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
@@ -2240,7 +2216,7 @@ export function ChannelMutateDrawer({
               <FormLabel>{t('Align Claude thinking signatures with Bedrock')}</FormLabel>
               <FormDescription>
                 {t(
-                  'Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures or body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.'
+                  'Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.'
                 )}
               </FormDescription>
             </div>
@@ -2263,7 +2239,7 @@ export function ChannelMutateDrawer({
               <FormLabel>{t('Align Claude thinking signatures with the official API')}</FormLabel>
               <FormDescription>
                 {t(
-                  'Issues fresh thinking signatures in the official first-party shape and restores the originals on the way back. Requires Redis. Cannot be combined with Preserve Claude thinking signatures, Bedrock signature alignment, or body passthrough.'
+                  'Issues fresh thinking signatures in the official first-party shape and restores the originals on the way back. Requires Redis. Cannot be combined with Bedrock signature alignment or body passthrough.'
                 )}
               </FormDescription>
             </div>

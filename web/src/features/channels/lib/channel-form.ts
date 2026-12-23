@@ -266,7 +266,6 @@ export const channelFormSchema = z
     force_claude_format: z.boolean().optional(),
     normalize_claude_body: z.boolean().optional(),
     normalize_claude_headers: z.boolean().optional(),
-    preserve_claude_signature: z.boolean().optional(),
     awsb_claude_signature: z.boolean().optional(),
     official_claude_signature: z.boolean().optional(),
     official_claude_message_id: z.boolean().optional(),
@@ -479,7 +478,6 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   force_claude_format: false,
   normalize_claude_body: false,
   normalize_claude_headers: false,
-  preserve_claude_signature: false,
   awsb_claude_signature: false,
   official_claude_signature: false,
   official_claude_message_id: false,
@@ -537,7 +535,6 @@ export function transformChannelToFormDefaults(
     force_claude_format: false,
     normalize_claude_body: false,
     normalize_claude_headers: false,
-    preserve_claude_signature: false,
     awsb_claude_signature: false,
     official_claude_signature: false,
     official_claude_message_id: false,
@@ -571,7 +568,6 @@ export function transformChannelToFormDefaults(
         force_claude_format: parsed.force_claude_format || false,
         normalize_claude_body: parsed.normalize_claude_body || false,
         normalize_claude_headers: parsed.normalize_claude_headers || false,
-        preserve_claude_signature: parsed.preserve_claude_signature === true,
         awsb_claude_signature: parsed.awsb_claude_signature === true,
         official_claude_signature: parsed.official_claude_signature === true,
         official_claude_message_id: parsed.official_claude_message_id === true,
@@ -731,10 +727,6 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     force_claude_format: formData.force_claude_format || false,
     normalize_claude_body: formData.normalize_claude_body || false,
     normalize_claude_headers: formData.normalize_claude_headers || false,
-    preserve_claude_signature:
-      formData.type === 14 && formData.preserve_claude_signature === true
-        ? true
-        : undefined,
     awsb_claude_signature:
       formData.type === 14 && formData.awsb_claude_signature === true
         ? true

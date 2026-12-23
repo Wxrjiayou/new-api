@@ -123,7 +123,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 		if shouldNormalizeBody(info) {
-			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
+			data = normalizeClaudeStreamEvent(data, claudeResponse.Type, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		}
 		data = stripClaudeStreamUpstreamReqID(data)
 		if info.ChannelMeta != nil && info.ChannelSetting.OfficialClaudeMessageID && claudeResponse.Type == "message_start" {
@@ -425,7 +425,7 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 	if !claudeInfo.Done {
 		delta := fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":%d}}`, claudeInfo.Usage.CompletionTokens)
 		if shouldNormalizeBody(info) {
-			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
+			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		}
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_delta"}, delta)
 	}
@@ -494,7 +494,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	case types.RelayFormatClaude:
 		if shouldNormalizeBody(info) {
-			responseData = normalizeClaudeBody(data, info.ChannelSetting.PreserveClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
+			responseData = normalizeClaudeBody(data, info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature)
 		} else {
 			responseData = data
 		}

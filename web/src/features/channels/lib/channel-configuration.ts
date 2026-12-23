@@ -65,7 +65,6 @@ const CONFIGURATION_BLOCKS = {
     section: 'request',
     fields: [
       'force_format',
-      'preserve_claude_signature',
       'awsb_claude_signature',
       'official_claude_signature',
       'official_claude_message_id',
@@ -175,7 +174,6 @@ export function getChannelConfigurationState(
       hasConfiguredJson(values.header_override),
     requestProcessing: Boolean(
       (values.type === 1 && values.force_format) ||
-      (values.type === 14 && values.preserve_claude_signature) ||
       (values.type === 14 && values.awsb_claude_signature) ||
       (values.type === 14 && values.official_claude_signature) ||
       (values.type === 14 && values.official_claude_message_id) ||

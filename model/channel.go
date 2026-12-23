@@ -1171,14 +1171,8 @@ func (channel *Channel) ValidateSettings() error {
 	if err := channelParams.ValidateHTTPTransport(); err != nil {
 		return err
 	}
-	if channelParams.AWSBClaudeSignature && channelParams.PreserveClaudeSignature {
-		return fmt.Errorf("awsb_claude_signature cannot be combined with preserve_claude_signature")
-	}
 	if channelParams.AWSBClaudeSignature && channelParams.PassThroughBodyEnabled {
 		return fmt.Errorf("awsb_claude_signature cannot be combined with pass_through_body_enabled")
-	}
-	if channelParams.OfficialClaudeSignature && channelParams.PreserveClaudeSignature {
-		return fmt.Errorf("official_claude_signature cannot be combined with preserve_claude_signature")
 	}
 	if channelParams.OfficialClaudeSignature && channelParams.PassThroughBodyEnabled {
 		return fmt.Errorf("official_claude_signature cannot be combined with pass_through_body_enabled")
