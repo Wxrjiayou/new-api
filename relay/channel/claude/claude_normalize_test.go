@@ -378,21 +378,21 @@ func TestBedrockOverlaySpeed(t *testing.T) {
 	// MAX returns speed:"standard"; real Bedrock usage has no speed key at
 	// all in either mode (1117/1118 dual-reference captures).
 	body := `{"id":"msg_bdrk_01x","usage":{"input_tokens":8,"output_tokens":16,"speed":"standard"}}`
-	result := bedrockOverlayBody([]byte(body))
+	result := bedrockOverlayBody([]byte(body), "")
 	assert.False(t, gjson.GetBytes(result, "usage.speed").Exists())
 
 	start := `{"type":"message_start","message":{"id":"msg_bdrk_01x","usage":{"input_tokens":8,"speed":"standard"}}}`
-	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(start, "message_start"), "message.usage.speed").Exists())
+	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(start, "message_start", ""), "message.usage.speed").Exists())
 
 	delta := `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":16,"speed":"standard"}}`
-	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(delta, "message_delta"), "usage.speed").Exists())
+	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(delta, "message_delta", ""), "usage.speed").Exists())
 }
 
 func TestBedrockOverlayTopLevelKeyOrder(t *testing.T) {
 	body := `{"model":"claude-sonnet-4-6","id":"msg_01ABC","type":"message","role":"assistant",` +
 		`"content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,` +
 		`"usage":{"input_tokens":8,"output_tokens":10}}`
-	result := bedrockOverlayBody([]byte(body))
+	result := bedrockOverlayBody([]byte(body), "")
 	var keys []string
 	gjson.GetBytes(result, "@this").ForEach(func(k, _ gjson.Result) bool {
 		keys = append(keys, k.String())
@@ -410,33 +410,33 @@ func TestBedrockOverlayStripsReqID(t *testing.T) {
 	body := `{"model":"claude-sonnet-4-6","id":"msg_01ABC","content":[{"type":"text","text":"hi"}],` +
 		`"stop_reason":"end_turn","usage":{"input_tokens":8,"output_tokens":10},` +
 		`"req_id":"req-1795676423213656529"}`
-	result := bedrockOverlayBody([]byte(body))
+	result := bedrockOverlayBody([]byte(body), "")
 	assert.False(t, gjson.GetBytes(result, "req_id").Exists(), "number-pool req_id must be stripped from the body")
 
 	start := `{"type":"message_start","message":{"id":"msg_01ABC","content":[],` +
 		`"stop_reason":null,"usage":{"input_tokens":8},"req_id":"req-1795676423213656529"}}`
-	got := bedrockOverlayStreamEvent(start, "message_start")
+	got := bedrockOverlayStreamEvent(start, "message_start", "")
 	assert.False(t, gjson.Get(got, "message.req_id").Exists(), "stream message_start must drop message.req_id")
 }
 
 func TestBedrockOverlayMessageIDNewFormat(t *testing.T) {
 	body := `{"id":"msg_01ABC","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":8,"output_tokens":10}}`
-	result := bedrockOverlayBody([]byte(body))
+	result := bedrockOverlayBody([]byte(body), "")
 	id := gjson.GetBytes(result, "id").String()
 	assert.Regexp(t, `^msg_bdrk_[a-z0-9]{52}$`, id, "XJB-class new-generation message id")
 
 	// Idempotent: an id already in the new format survives unchanged.
-	again := bedrockOverlayBody(result)
+	again := bedrockOverlayBody(result, "")
 	assert.Equal(t, id, gjson.GetBytes(again, "id").String())
 
 	start := `{"type":"message_start","message":{"id":"msg_01ABC","usage":{"input_tokens":8}}}`
-	got := bedrockOverlayStreamEvent(start, "message_start")
+	got := bedrockOverlayStreamEvent(start, "message_start", "")
 	assert.Regexp(t, `^msg_bdrk_[a-z0-9]{52}$`, gjson.Get(got, "message.id").String())
 
 	// Old-format Bedrock ids from a Bedrock-upstream pool regenerate too;
 	// tool ids keep the prefix-swap behaviour.
 	old := `{"id":"msg_bdrk_01XyZ","content":[{"type":"tool_use","id":"toolu_01ABC","name":"f","input":{}}]}`
-	swapped := bedrockOverlayBody([]byte(old))
+	swapped := bedrockOverlayBody([]byte(old), "")
 	assert.Regexp(t, `^msg_bdrk_[a-z0-9]{52}$`, gjson.GetBytes(swapped, "id").String())
 	assert.Equal(t, "toolu_bdrk_01ABC", gjson.GetBytes(swapped, "content.0.id").String())
 }
@@ -489,8 +489,24 @@ func TestWrapBedrockRequestErrorNoDoubleWrap(t *testing.T) {
 	require.Contains(t, wrapped.Error(), "operation error Bedrock Runtime")
 	require.Equal(t, 1, strings.Count(wrapped.Error(), "operation error Bedrock Runtime"))
 
+	// Re-wrapping a ValidationException shell unwraps it to the clean
+	// awsb-presented form instead of nesting a second shell.
 	reWrapped := WrapBedrockRequestError(wrapped)
-	assert.Equal(t, wrapped.Error(), reWrapped.Error(), "already-wrapped error must not be wrapped again")
+	assert.NotContains(t, reWrapped.Error(), "operation error Bedrock Runtime", "shell must not be nested")
+	assert.Equal(t, "temperature: range: 0..1", reWrapped.Error())
+	assert.Equal(t, "invalid_request_error", reWrapped.ToClaudeError().Type)
+	assert.Equal(t, http.StatusBadRequest, reWrapped.StatusCode)
+
+	// A shell whose exception is not ValidationException passes through
+	// untouched: no live capture shows how the reference channel presents
+	// the other classes, so they keep the shell.
+	throttled := types.WithClaudeError(types.ClaudeError{
+		Type:    "aws_invoke_error",
+		Message: "InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 429, RequestID: *, ThrottlingException: Too many requests",
+	}, http.StatusTooManyRequests)
+	passed := WrapBedrockRequestError(throttled)
+	assert.Equal(t, throttled.Error(), passed.Error())
+	assert.Equal(t, 1, strings.Count(passed.Error(), "operation error Bedrock Runtime"))
 }
 
 func TestBedrockRequestValidation(t *testing.T) {
@@ -548,19 +564,19 @@ func TestBedrockOverlayUsageKeyRemoval(t *testing.T) {
 	body := `{"id":"msg_bdrk_01x","usage":{"input_tokens":8,"output_tokens":16,` +
 		`"inference_geo":"global","iterations":null,"server_tool_use":{"web_search_requests":0},` +
 		`"speed":"standard","output_tokens_details":null,"service_tier":"standard"}}`
-	result := bedrockOverlayBody([]byte(body))
+	result := bedrockOverlayBody([]byte(body), "")
 	for _, key := range []string{"usage.inference_geo", "usage.iterations", "usage.server_tool_use", "usage.speed", "usage.output_tokens_details"} {
 		assert.False(t, gjson.GetBytes(result, key).Exists(), key)
 	}
 	assert.Equal(t, "standard", gjson.GetBytes(result, "usage.service_tier").String(), "service_tier preserved")
 
 	withThinking := `{"id":"msg_bdrk_01y","usage":{"input_tokens":8,"output_tokens":16,"output_tokens_details":{"thinking_tokens":42}}}`
-	result = bedrockOverlayBody([]byte(withThinking))
+	result = bedrockOverlayBody([]byte(withThinking), "")
 	assert.EqualValues(t, 42, gjson.GetBytes(result, "usage.output_tokens_details.thinking_tokens").Int(), "real breakdown preserved")
 
 	start := `{"type":"message_start","message":{"id":"msg_bdrk_01x","usage":{"input_tokens":8,` +
 		`"inference_geo":"global","iterations":null,"server_tool_use":null,"output_tokens_details":null,"speed":"fast"}}}`
-	streamed := bedrockOverlayStreamEvent(start, "message_start")
+	streamed := bedrockOverlayStreamEvent(start, "message_start", "")
 	for _, key := range []string{"message.usage.inference_geo", "message.usage.iterations", "message.usage.server_tool_use", "message.usage.output_tokens_details", "message.usage.speed"} {
 		assert.False(t, gjson.Get(streamed, key).Exists(), key)
 	}
@@ -862,30 +878,32 @@ func TestAWSClaudeSignatureIssueAndRestore(t *testing.T) {
 			inner := walkSignatureInner(t, fields["f2"].bytes)
 			require.Contains(t, inner, "f1")
 			header := walkSignatureHeader(t, inner["f1"].bytes)
+			assert.EqualValues(t, 36, header["f1"].varint, "live awsb header version (2026-12-24 captures)")
 			assert.Equal(t, tc.expectF6, header["f6"].text, "header field 6 mapped")
-			assert.Equal(t, 12, len(header["f11"].text), "field 11 is twelve digits")
+			assert.Equal(t, awsBHeaderF11, header["f11"].text, "field 11 is the constant live-channel value")
 			assert.Equal(t, "thinking", header["f8"].text)
+			assert.Equal(t, headerF5Length, len(header["f5"].bytes), "field 5 keeps the 64-byte profile")
 			// The trimmed fixtures carry no field 21, so the resolved time
 			// is now and the fresh-age window backdates it 5-10 seconds;
 			// copying a real issuance time is covered by
 			// TestOfficialClaudeSignatureEdgeCases.
 			assert.GreaterOrEqual(t, header["f21"].varint, uint64(now.Unix()-10))
 			assert.LessOrEqual(t, header["f21"].varint, uint64(now.Unix()-5))
+			// The 12-16-era field 14/17/22 group is gone from the live channel.
+			for _, absent := range []string{"f14", "f17", "f22"} {
+				assert.NotContains(t, header, absent)
+			}
 			switch tc.name {
 			case "sonnet-4-6":
-				assert.Contains(t, header, "f14", "tier A carries field 14")
-				assert.Contains(t, header, "f17")
-				assert.Contains(t, header, "f22")
-				assert.NotContains(t, header, "f15")
+				assert.Equal(t, uprofHaiku45Sonnet46, header["f15"].text)
+				assert.NotContains(t, header, "f24")
 			case "opus-4-7":
-				assert.Contains(t, header, "f15", "tier B carries field 15")
-				assert.NotContains(t, header, "f14")
+				assert.Equal(t, uprofOpus47, header["f15"].text)
 				assert.NotContains(t, header, "f24")
 			case "opus-5":
-				assert.Contains(t, header, "f15")
-				assert.Contains(t, header, "f24", "tier C carries the trailing containers")
-				assert.Contains(t, header, "f27")
-				assert.NotContains(t, header, "f14")
+				assert.Equal(t, uprofOpus5, header["f15"].text)
+				assert.Equal(t, f24Series, header["f24"].bytes, "trailing config block from the 2026-12-24 captures")
+				assert.Equal(t, f27Series, header["f27"].bytes, "trailing prefix-binding block from the 2026-12-24 captures")
 			}
 			// Size profile is preserved per field.
 			orig, err := base64.StdEncoding.DecodeString(tc.fixture)
@@ -956,6 +974,72 @@ func TestAWSClaudeSignaturePassthroughCases(t *testing.T) {
 		restored, _ := RestoreAWSClaudeSignatureIDs([]byte(`{"messages":[]}`))
 		assert.JSONEq(t, `{"messages":[]}`, string(restored))
 	})
+}
+
+func TestAWSClaudeSignatureField5Randomized(t *testing.T) {
+	now := time.Unix(1797385408, 0)
+	store := awsbTestStore{}
+	sigAWSBSave = store.save
+	sigAWSBLoad = store.load
+	defer func() {
+		sigAWSBSave = common.RedisSet
+		sigAWSBLoad = common.RedisMGet
+	}()
+
+	headerF5Of := func(issued string) []byte {
+		raw, err := base64.StdEncoding.DecodeString(issued)
+		require.NoError(t, err)
+		inner := walkSignatureInner(t, walkSignatureTop(t, raw)["f2"].bytes)
+		return walkSignatureHeader(t, inner["f1"].bytes)["f5"].bytes
+	}
+	first := issueClaudeSignature(awsbFixtureSonnet46, "", now, sigProfileAWSB, nil)
+	second := issueClaudeSignature(awsbFixtureSonnet46, "", now, sigProfileAWSB, nil)
+	require.NotEqual(t, first, second)
+	assert.NotEqual(t, headerF5Of(first), headerF5Of(second),
+		"live awsb randomizes the 64-byte header field 5 per request (12-16 R1/R2 and the 2026-12-24 rounds all differ)")
+}
+
+func TestBedrockOverlayUsageKeyOrder(t *testing.T) {
+	// Gateway rewrite order in, live Bedrock order out (awsb captures
+	// 2026-12-24): output counters follow input_tokens and the synthesized
+	// nested objects close the usage object.
+	body := `{"id":"msg_bdrk_01x","usage":{"input_tokens":8,"cache_creation_input_tokens":0,` +
+		`"cache_read_input_tokens":0,"output_tokens":16,"output_tokens_details":{"thinking_tokens":4},` +
+		`"service_tier":"standard"}}`
+	result := bedrockOverlayBody([]byte(body), "")
+	var keys []string
+	gjson.GetBytes(result, "usage").ForEach(func(k, _ gjson.Result) bool {
+		keys = append(keys, k.String())
+		return true
+	})
+	assert.Equal(t, bedrockUsageKeyOrder, keys)
+
+	start := `{"type":"message_start","message":{"id":"msg_bdrk_01x","usage":{"service_tier":"standard","input_tokens":8,"cache_read_input_tokens":0}}}`
+	got := bedrockOverlayStreamEvent(start, "message_start", "")
+	var streamKeys []string
+	gjson.Get(got, "message.usage").ForEach(func(k, _ gjson.Result) bool {
+		streamKeys = append(streamKeys, k.String())
+		return true
+	})
+	assert.Equal(t, []string{"input_tokens", "cache_read_input_tokens", "cache_creation", "service_tier"}, streamKeys,
+		"absent counters stay absent; present keys take the native order")
+}
+
+func TestBedrockOverlayModelEcho(t *testing.T) {
+	body := `{"id":"msg_bdrk_01x","model":"claude-haiku-4-5","usage":{"input_tokens":1,"output_tokens":2}}`
+	result := bedrockOverlayBody([]byte(body), "claude-haiku-4-5-20251001")
+	assert.Equal(t, "claude-haiku-4-5-20251001", gjson.GetBytes(result, "model").String(),
+		"live Bedrock echoes the request name; the gateway model mapping must not leak")
+
+	same := bedrockOverlayBody([]byte(body), "claude-haiku-4-5")
+	assert.Equal(t, "claude-haiku-4-5", gjson.GetBytes(same, "model").String())
+
+	untouched := bedrockOverlayBody([]byte(body), "")
+	assert.Equal(t, "claude-haiku-4-5", gjson.GetBytes(untouched, "model").String(), "empty origin keeps the upstream name")
+
+	start := `{"type":"message_start","message":{"id":"msg_bdrk_01x","model":"claude-haiku-4-5","usage":{"input_tokens":1}}}`
+	got := bedrockOverlayStreamEvent(start, "message_start", "claude-haiku-4-5-20251001")
+	assert.Equal(t, "claude-haiku-4-5-20251001", gjson.Get(got, "message.model").String())
 }
 
 func TestAWSClaudeSignatureStreamEvent(t *testing.T) {

@@ -146,7 +146,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			if claudeResponse.Type == "message_stop" {
 				data = buildBedrockMessageStopFromInfo(info, claudeInfo)
 			} else {
-				data = bedrockOverlayStreamEvent(data, claudeResponse.Type)
+				data = bedrockOverlayStreamEvent(data, claudeResponse.Type, info.OriginModelName)
 			}
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
@@ -465,7 +465,7 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature, shouldBedrockFormat(info))
 		}
 		if shouldBedrockFormat(info) {
-			delta = bedrockOverlayStreamEvent(delta, "message_delta")
+			delta = bedrockOverlayStreamEvent(delta, "message_delta", info.OriginModelName)
 		}
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_delta"}, delta)
 	}
@@ -554,7 +554,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			responseData = issueClaudeBodySignatures(responseData, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
 		}
 		if shouldBedrockFormat(info) {
-			responseData = bedrockOverlayBody(responseData)
+			responseData = bedrockOverlayBody(responseData, info.OriginModelName)
 		}
 	case types.RelayFormatGemini:
 		{

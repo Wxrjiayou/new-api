@@ -542,6 +542,7 @@ func setNormalizedHeaders(c *gin.Context, httpResp *http.Response, info *relayco
 	// show x-amzn-requestid on every successful response (a random UUID v4
 	// per request) and none on error responses.
 	if shouldBedrockFormat(info) {
+		setBedrockTransportHeaders(c)
 		if httpResp != nil && httpResp.StatusCode == http.StatusOK {
 			if amznID := upstreamHeader(httpResp, "X-Amzn-Requestid"); amznID != "" {
 				c.Writer.Header().Set("x-amzn-requestid", amznID)
@@ -581,6 +582,23 @@ func setNormalizedHeaders(c *gin.Context, httpResp *http.Response, info *relayco
 	setClaudeRatelimitHeaders(c, info)
 }
 
+// bedrockAltSvcValue is the HTTP/3 advertisement the live awsb channel
+// sends on every response (2026-12-24 captures, success and error alike).
+const bedrockAltSvcValue = `h3=":443"; ma=2592000`
+
+// setBedrockTransportHeaders writes the transport-level headers the live
+// awsb channel shows on every response: the Alt-Svc advertisement and an
+// explicit Connection: close (the reference channel closes each connection
+// after the body instead of keeping it alive). Callers must invoke it
+// before the first body byte is written.
+func setBedrockTransportHeaders(c *gin.Context) {
+	if c.Writer == nil {
+		return
+	}
+	c.Writer.Header().Set("Alt-Svc", bedrockAltSvcValue)
+	c.Writer.Header().Set("Connection", "close")
+}
+
 // setBedrockStreamHeaders writes the response headers a Bedrock
 // messages-format stream carries ahead of the first event: a per-request
 // x-amzn-requestid, copied from the upstream when it passes one and a fresh
@@ -589,6 +607,7 @@ func setBedrockStreamHeaders(c *gin.Context, resp *http.Response) {
 	if c.Writer == nil {
 		return
 	}
+	setBedrockTransportHeaders(c)
 	if amznID := upstreamHeader(resp, "X-Amzn-Requestid"); amznID != "" {
 		c.Writer.Header().Set("x-amzn-requestid", amznID)
 	} else {
@@ -712,10 +731,14 @@ var bedrockTopLevelKeyOrder = []string{
 	"stop_reason", "stop_details", "stop_sequence", "usage",
 }
 
-func reorderTopLevelJSON(data []byte) []byte {
-	result := gjson.GetBytes(data, "@this")
+// reorderJSONKeys rewrites one JSON object with the listed keys first (in
+// list order) and every other key after them in its original relative
+// order. sjson appends added keys at the object tail, so the overlay
+// reorders once at exit. Non-object input is returned unchanged.
+func reorderJSONKeys(raw string, order []string) string {
+	result := gjson.Parse(raw)
 	if !result.IsObject() {
-		return data
+		return raw
 	}
 	var original []string
 	values := map[string]string{}
@@ -728,8 +751,8 @@ func reorderTopLevelJSON(data []byte) []byte {
 		return true
 	})
 	ordered := make([]string, 0, len(original))
-	placed := make(map[string]bool, len(bedrockTopLevelKeyOrder))
-	for _, name := range bedrockTopLevelKeyOrder {
+	placed := make(map[string]bool, len(order))
+	for _, name := range order {
 		if _, ok := values[name]; ok && !placed[name] {
 			ordered = append(ordered, name)
 			placed[name] = true
@@ -744,16 +767,55 @@ func reorderTopLevelJSON(data []byte) []byte {
 	for _, name := range ordered {
 		keyJSON, err := common.Marshal(name)
 		if err != nil {
-			return data
+			return raw
 		}
 		parts = append(parts, string(keyJSON)+":"+values[name])
 	}
-	return []byte("{" + strings.Join(parts, ",") + "}")
+	return "{" + strings.Join(parts, ",") + "}"
 }
 
-func bedrockOverlayBody(data []byte) []byte {
+func reorderTopLevelJSON(data []byte) []byte {
+	return []byte(reorderJSONKeys(string(data), bedrockTopLevelKeyOrder))
+}
+
+// bedrockUsageKeyOrder is the usage key order the live Bedrock channel
+// shows (awsb captures 2026-12-24): the output counters follow
+// input_tokens directly and the two nested objects the gateway may
+// synthesize (cache_creation, service_tier) close the object. The gateway
+// rewrite order (cache counters after input_tokens, synthesized keys at
+// the tail) is observable, so the overlay restores the native order.
+var bedrockUsageKeyOrder = []string{
+	"input_tokens", "output_tokens", "output_tokens_details",
+	"cache_creation_input_tokens", "cache_read_input_tokens",
+	"cache_creation", "service_tier",
+}
+
+func reorderBedrockUsage(data string, path string) string {
+	usage := gjson.Get(data, path)
+	if !usage.Exists() || !usage.IsObject() {
+		return data
+	}
+	out, err := sjson.SetRaw(data, path, reorderJSONKeys(usage.Raw, bedrockUsageKeyOrder))
+	if err != nil {
+		return data
+	}
+	return out
+}
+
+// bedrockOverlayBody applies the Bedrock response shape. originModel is the
+// model name the client requested: live Bedrock echoes the request name
+// verbatim, while the gateway's model mapping can replace it with the
+// internal upstream name (2026-12-24: a dated haiku-4-5-20251001 request
+// came back as the short name). An empty originModel leaves the body model
+// untouched.
+func bedrockOverlayBody(data []byte, originModel string) []byte {
 	if id := gjson.GetBytes(data, "id").String(); strings.HasPrefix(id, "msg_") && !isBedrockNewMessageID(id) {
 		data = setBytes(data, "id", newBedrockMessageID())
+	}
+	if originModel != "" {
+		if m := gjson.GetBytes(data, "model"); m.Exists() && m.String() != originModel {
+			data = setBytes(data, "model", originModel)
+		}
 	}
 	if !gjson.GetBytes(data, "stop_details").Exists() {
 		data = setBytes(data, "stop_details", nil)
@@ -786,6 +848,7 @@ func bedrockOverlayBody(data []byte) []byte {
 	if otd := gjson.GetBytes(data, "usage.output_tokens_details"); !otd.Exists() || otd.Type == gjson.Null {
 		data = deleteBytes(data, "usage.output_tokens_details")
 	}
+	data = []byte(reorderBedrockUsage(string(data), "usage"))
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
 		idx := key.String()
 		if value.Get("type").String() == "tool_use" {
@@ -798,11 +861,19 @@ func bedrockOverlayBody(data []byte) []byte {
 	return reorderTopLevelJSON(data)
 }
 
-func bedrockOverlayStreamEvent(data string, eventType string) string {
+// bedrockOverlayStreamEvent applies the Bedrock stream shape to one SSE
+// event. originModel is the client-requested model name, echoed back on
+// message_start the same way the non-streaming overlay does.
+func bedrockOverlayStreamEvent(data string, eventType string, originModel string) string {
 	switch eventType {
 	case "message_start":
 		if id := gjson.Get(data, "message.id").String(); strings.HasPrefix(id, "msg_") && !isBedrockNewMessageID(id) {
 			data = setStr(data, "message.id", newBedrockMessageID())
+		}
+		if originModel != "" {
+			if m := gjson.Get(data, "message.model"); m.Exists() && m.String() != originModel {
+				data = setStr(data, "message.model", originModel)
+			}
 		}
 		if !gjson.Get(data, "message.stop_details").Exists() {
 			data = setStr(data, "message.stop_details", nil)
@@ -828,6 +899,7 @@ func bedrockOverlayStreamEvent(data string, eventType string) string {
 				"ephemeral_1h_input_tokens": 0,
 			})
 		}
+		data = reorderBedrockUsage(data, "message.usage")
 	case "content_block_start":
 		if gjson.Get(data, "content_block.type").String() == "tool_use" {
 			if tid := gjson.Get(data, "content_block.id").String(); strings.HasPrefix(tid, "toolu_01") {
@@ -855,6 +927,7 @@ func bedrockOverlayStreamEvent(data string, eventType string) string {
 					"ephemeral_1h_input_tokens": 0,
 				})
 			}
+			data = reorderBedrockUsage(data, "usage")
 		}
 	}
 	return data
@@ -878,13 +951,24 @@ func WrapBedrockRequestError(apiErr *types.NewAPIError) *types.NewAPIError {
 	return wrapBedrockRequestError(apiErr, "InvokeModel")
 }
 
+// bedrockValidationMarker introduces the inner Anthropic-style message
+// inside the Go SDK error shell a real Bedrock 400 travels in.
+const bedrockValidationMarker = "ValidationException: "
+
 func wrapBedrockRequestError(apiErr *types.NewAPIError, operation string) *types.NewAPIError {
 	if apiErr == nil {
 		return nil
 	}
-	// The error may already be Bedrock-wrapped by another stage of the relay
-	// pipeline; wrapping twice nests the SDK prefix and fingerprints the relay.
+	// The error may already travel inside the Go SDK shell ("operation
+	// error Bedrock Runtime: ...") from an upstream Bedrock relay. The live
+	// awsb channel presents the validation text inside that shell as a
+	// plain invalid_request_error (2026-12-24 thinking rejection captures),
+	// so unwrap it instead of forwarding the shell; wrapping twice would
+	// also nest the SDK prefix and fingerprint the relay.
 	if strings.Contains(apiErr.Error(), "operation error Bedrock Runtime") {
+		if cleaned, ok := unwrapBedrockValidationError(apiErr); ok {
+			return cleaned
+		}
 		return apiErr
 	}
 	var exType string
@@ -907,4 +991,26 @@ func wrapBedrockRequestError(apiErr *types.NewAPIError, operation string) *types
 	bedrockMsg := fmt.Sprintf("operation error Bedrock Runtime: %s, https response error StatusCode: %d, RequestID: %s, %s: %s",
 		operation, apiErr.StatusCode, reqID, exType, msg)
 	return types.WithClaudeError(types.ClaudeError{Message: bedrockMsg}, apiErr.StatusCode)
+}
+
+// unwrapBedrockValidationError extracts the Anthropic-style text a real
+// Bedrock ValidationException carries out of the Go SDK error shell and
+// presents it the way the live awsb channel does: a plain
+// invalid_request_error with the upstream message verbatim. Only
+// ValidationException is unwrapped; other exception classes keep the shell
+// because no live capture shows how the reference channel presents them.
+func unwrapBedrockValidationError(apiErr *types.NewAPIError) (*types.NewAPIError, bool) {
+	msg := apiErr.Error()
+	idx := strings.LastIndex(msg, bedrockValidationMarker)
+	if idx < 0 {
+		return nil, false
+	}
+	inner := strings.TrimSpace(msg[idx+len(bedrockValidationMarker):])
+	if inner == "" {
+		return nil, false
+	}
+	return types.WithClaudeError(types.ClaudeError{
+		Type:    "invalid_request_error",
+		Message: inner,
+	}, apiErr.StatusCode), true
 }
