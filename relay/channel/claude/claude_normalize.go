@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -76,18 +76,6 @@ func randBase62(length int) string {
 }
 
 const base36Chars = "0123456789abcdefghijklmnopqrstuvwxyz"
-
-func randBase36(length int) string {
-	b := make([]byte, length)
-	if _, err := rand.Read(b); err != nil {
-		b = make([]byte, length)
-	}
-	result := make([]byte, length)
-	for i := range result {
-		result[i] = base36Chars[int(b[i])%36]
-	}
-	return string(result)
-}
 
 func genRequestID() string {
 	ts := uint64(time.Now().UnixMilli())
@@ -440,7 +428,9 @@ func normalizeClaudeBody(data []byte, preserveSignature, bedrockFormat bool) []b
 	data = deleteBytes(data, "input_transformations")
 	data = deleteBytes(data, "diagnostics")
 	data = deleteBytes(data, "safeguard_results")
-	data = deleteBytes(data, "stop_details")
+	if !bedrockFormat {
+		data = deleteBytes(data, "stop_details")
+	}
 	if gjson.GetBytes(data, "usage.inference_geo").Exists() {
 		if bedrockFormat {
 			data = deleteBytes(data, "usage.inference_geo")
@@ -463,7 +453,9 @@ func normalizeClaudeBody(data []byte, preserveSignature, bedrockFormat bool) []b
 				}
 			}
 		case "tool_use":
-			data = deleteBytes(data, "content."+idx+".caller")
+			if !bedrockFormat {
+				data = deleteBytes(data, "content."+idx+".caller")
+			}
 		}
 		return true
 	})
@@ -488,7 +480,9 @@ func normalizeClaudeStreamEvent(data string, eventType string, preserveSignature
 		data = deleteStr(data, "message.input_transformations")
 		data = deleteStr(data, "message.diagnostics")
 		data = deleteStr(data, "message.safeguard_results")
-		data = deleteStr(data, "message.stop_details")
+		if !bedrockFormat {
+			data = deleteStr(data, "message.stop_details")
+		}
 		if gjson.Get(data, "message.usage.inference_geo").Exists() {
 			if bedrockFormat {
 				data = deleteStr(data, "message.usage.inference_geo")
@@ -508,7 +502,9 @@ func normalizeClaudeStreamEvent(data string, eventType string, preserveSignature
 		}
 		data = deleteStr(data, "usage.iterations")
 		data = string(normalizeCacheCreationUsage([]byte(data), "usage"))
-		data = deleteStr(data, "delta.stop_details")
+		if !bedrockFormat {
+			data = deleteStr(data, "delta.stop_details")
+		}
 		data = deleteStr(data, "delta.safeguard_results")
 		if !gjson.Get(data, "delta.container").Exists() {
 			data = setStr(data, "delta.container", nil)
@@ -537,24 +533,22 @@ func setNormalizedHeaders(c *gin.Context, httpResp *http.Response, info *relayco
 		return
 	}
 
-	// Bedrock responses carry none of the Claude API-specific headers, but
-	// they do carry the upstream request id: the 2026-12-23 awsb/lyy captures
-	// show x-amzn-requestid on every successful response (a random UUID v4
-	// per request) and none on error responses.
 	if shouldBedrockFormat(info) {
 		if httpResp != nil && httpResp.StatusCode == http.StatusOK {
-			if amznID := upstreamHeader(httpResp, "X-Amzn-Requestid"); amznID != "" {
-				c.Writer.Header().Set("x-amzn-requestid", amznID)
-			} else {
-				c.Writer.Header().Set("x-amzn-requestid", uuid.New().String())
+			h := c.Writer.Header()
+			id := upstreamHeader(httpResp, "X-Amzn-Requestid")
+			if id == "" {
+				id = uuid.NewString()
 			}
-			// Bedrock passes the messages-format content type through
-			// verbatim; a charset parameter is a gateway rewrite fingerprint.
-			c.Writer.Header().Set("Content-Type", "application/json")
+			h.Set("X-Amzn-Requestid", id)
+			if bedrockLegacyMessages(info.UpstreamModelName) {
+				h.Set("Request-Id", id)
+			}
+			h.Set("Cache-Control", "no-store")
+			h.Set("Content-Type", "application/json; charset=utf-8")
 		}
 		return
 	}
-
 	if reqID := upstreamHeader(httpResp, "Request-Id"); reqID != "" {
 		c.Writer.Header().Set("request-id", reqID)
 	} else {
@@ -581,21 +575,6 @@ func setNormalizedHeaders(c *gin.Context, httpResp *http.Response, info *relayco
 	setClaudeRatelimitHeaders(c, info)
 }
 
-// setBedrockStreamHeaders writes the response headers a Bedrock
-// messages-format stream carries ahead of the first event: a per-request
-// x-amzn-requestid, copied from the upstream when it passes one and a fresh
-// random UUID v4 otherwise. It must run before the first chunk write.
-func setBedrockStreamHeaders(c *gin.Context, resp *http.Response) {
-	if c.Writer == nil {
-		return
-	}
-	if amznID := upstreamHeader(resp, "X-Amzn-Requestid"); amznID != "" {
-		c.Writer.Header().Set("x-amzn-requestid", amznID)
-	} else {
-		c.Writer.Header().Set("x-amzn-requestid", uuid.New().String())
-	}
-}
-
 func writeClaudeNormalizedResponse(c *gin.Context, httpResp *http.Response, data []byte, info *relaycommon.RelayInfo) {
 	if c.Writer == nil {
 		return
@@ -603,7 +582,7 @@ func writeClaudeNormalizedResponse(c *gin.Context, httpResp *http.Response, data
 
 	if httpResp != nil {
 		for k, v := range httpResp.Header {
-			if nonStreamHeaderWhitelist[strings.ToLower(k)] && len(v) > 0 {
+			if nonStreamHeaderWhitelist[strings.ToLower(k)] && len(v) > 0 && (!shouldBedrockFormat(info) || strings.EqualFold(k, "Retry-After")) {
 				c.Writer.Header().Set(k, v[0])
 			}
 		}
@@ -664,15 +643,15 @@ func IsStreamHeaderAllowed(name string) bool {
 
 const bedrockToolPrefix = "toolu_bdrk_01"
 
-// New-generation Bedrock message ids (XJB-class accounts since 1120):
-// msg_bdrk_ + 52 lowercase base36 characters, no 01 segment. Message ids are
+// New IDs encode 32 random bytes as unpadded lowercase base32. Keep accepting
+// legacy base36 IDs from upstream to avoid rewriting them twice. Message ids are
 // never echoed in later requests, so they are regenerated outright instead of
 // being prefix-swapped like tool ids.
 const bedrockNewMsgPrefix = "msg_bdrk_"
 const bedrockNewMsgBodyLen = 52
 
 func newBedrockMessageID() string {
-	return bedrockNewMsgPrefix + randBase36(bedrockNewMsgBodyLen)
+	return bedrockNewMsgPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(randBytes(32)))
 }
 
 func isBedrockNewMessageID(id string) bool {
@@ -751,46 +730,79 @@ func reorderTopLevelJSON(data []byte) []byte {
 	return []byte("{" + strings.Join(parts, ",") + "}")
 }
 
+// The Messages endpoint exposes stop_details and a flat final usage report
+// on Haiku 4.5 and Sonnet 4.6. Other versions omit the null stop_details.
+func bedrockLegacyMessages(model string) bool {
+	switch model {
+	case "claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-4-6":
+		return true
+	}
+	return false
+}
+
+func bedrock56(model string) bool { return model == "claude-opus-5-6" || model == "claude-sonnet-5-6" }
+
+// Apply the wire shape only after usage has been read for settlement.
+func bedrockUsage(data []byte, path, model, event string) []byte {
+	for _, key := range []string{"inference_geo", "speed", "iterations", "server_tool_use"} {
+		data = deleteBytes(data, path+"."+key)
+	}
+	start := event == "message_start"
+	flat := bedrock56(model)
+	legacy := bedrockLegacyMessages(model)
+	if start || flat || legacy {
+		data = deleteBytes(data, path+".service_tier")
+	} else if !gjson.GetBytes(data, path+".service_tier").Exists() {
+		data = setBytes(data, path+".service_tier", "standard")
+	}
+	if !start && (flat || legacy && event == "message_delta") && gjson.GetBytes(data, path+".cache_creation_input_tokens").Int() == 0 {
+		data = deleteBytes(data, path+".cache_creation")
+	} else if !gjson.GetBytes(data, path+".cache_creation").IsObject() {
+		data = setBytes(data, path+".cache_creation", map[string]int64{"ephemeral_5m_input_tokens": gjson.GetBytes(data, path+".cache_creation_input_tokens").Int(), "ephemeral_1h_input_tokens": 0})
+	}
+	if detail := gjson.GetBytes(data, path+".output_tokens_details"); detail.Type == gjson.Null || (start || legacy || model == "claude-opus-4-6") && detail.Get("thinking_tokens").Int() == 0 {
+		data = deleteBytes(data, path+".output_tokens_details")
+	}
+	return data
+}
+
+func bedrockStopFields(data []byte, prefix, model string) []byte {
+	if gjson.GetBytes(data, prefix+"container").Type == gjson.Null {
+		data = deleteBytes(data, prefix+"container")
+	}
+	if gjson.GetBytes(data, prefix+"stop_details").Type == gjson.Null {
+		if bedrockLegacyMessages(model) {
+			data = setBytes(data, prefix+"stop_details", nil)
+		} else {
+			data = deleteBytes(data, prefix+"stop_details")
+		}
+	}
+	if bedrock56(model) && prefix != "delta." {
+		for _, key := range []string{"stop_sequence", "stop_reason"} {
+			if gjson.GetBytes(data, prefix+key).Type == gjson.Null {
+				data = deleteBytes(data, prefix+key)
+			}
+		}
+	}
+	return data
+}
+
 func bedrockOverlayBody(data []byte) []byte {
+	model := gjson.GetBytes(data, "model").String()
 	if id := gjson.GetBytes(data, "id").String(); strings.HasPrefix(id, "msg_") && !isBedrockNewMessageID(id) {
 		data = setBytes(data, "id", newBedrockMessageID())
 	}
-	if !gjson.GetBytes(data, "stop_details").Exists() {
-		data = setBytes(data, "stop_details", nil)
-	}
-	// The 5-5 generation messages-format captures (awsb/lyy 2026-12-23)
-	// carry an explicit null container; dropping the key outright was the
-	// 1119-generation shape.
-	if !gjson.GetBytes(data, "container").Exists() {
-		data = setBytes(data, "container", nil)
-	}
-	// req_id is a number-pool-private field appended to the response JSON by
-	// the upstream relay; real Bedrock responses never carry it.
 	data = deleteBytes(data, "req_id")
-	// Real Bedrock usage carries none of these keys (1117/1118 dual-reference
-	// captures): null placeholders are themselves a first-party fingerprint.
-	data = deleteBytes(data, "usage.inference_geo")
-	data = deleteBytes(data, "usage.speed")
-	data = deleteBytes(data, "usage.iterations")
-	data = deleteBytes(data, "usage.server_tool_use")
-	if !gjson.GetBytes(data, "usage.service_tier").Exists() {
-		data = setBytes(data, "usage.service_tier", "standard")
-	}
-	if !gjson.GetBytes(data, "usage.cache_creation").Exists() {
-		data = setBytes(data, "usage.cache_creation", map[string]int{
-			"ephemeral_5m_input_tokens": 0,
-			"ephemeral_1h_input_tokens": 0,
-		})
-	}
-	// output_tokens_details appears only when thinking actually occurred.
-	if otd := gjson.GetBytes(data, "usage.output_tokens_details"); !otd.Exists() || otd.Type == gjson.Null {
-		data = deleteBytes(data, "usage.output_tokens_details")
-	}
+	data = bedrockStopFields(data, "", model)
+	data = bedrockUsage(data, "usage", model, "message")
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
-		idx := key.String()
 		if value.Get("type").String() == "tool_use" {
+			prefix := "content." + key.String() + "."
+			if !bedrockLegacyMessages(model) {
+				data = deleteBytes(data, prefix+"caller")
+			}
 			if tid := value.Get("id").String(); strings.HasPrefix(tid, "toolu_01") {
-				data = setBytes(data, "content."+idx+".id", rewriteIDToBedrock(tid, "toolu_01", bedrockToolPrefix))
+				data = setBytes(data, prefix+"id", rewriteIDToBedrock(tid, "toolu_01", bedrockToolPrefix))
 			}
 		}
 		return true
@@ -798,113 +810,67 @@ func bedrockOverlayBody(data []byte) []byte {
 	return reorderTopLevelJSON(data)
 }
 
-func bedrockOverlayStreamEvent(data string, eventType string) string {
+func bedrockOverlayStreamEvent(data, eventType, model string) string {
+	// 5.6 serializes empty block and delta fields. Never overwrite the actual
+	// payload or the event's outer index when adding those defaults.
+	if bedrock56(model) {
+		switch eventType {
+		case "content_block_start":
+			for _, name := range []string{"text", "thinking"} {
+				if !gjson.Get(data, "content_block."+name).Exists() {
+					data = setStr(data, "content_block."+name, "")
+				}
+			}
+			if !gjson.Get(data, "content_block.index").Exists() {
+				data = setStr(data, "content_block.index", 0)
+			}
+			if !gjson.Get(data, "content_block.citations").Exists() {
+				data = setStr(data, "content_block.citations", nil)
+			}
+			if gjson.Get(data, "content_block.type").String() == "tool_use" && gjson.Get(data, "content_block.input").Raw == "{}" {
+				data = deleteStr(data, "content_block.input")
+			}
+		case "content_block_delta":
+			for _, name := range []string{"text", "thinking", "partial_json", "signature"} {
+				if !gjson.Get(data, "delta."+name).Exists() {
+					data = setStr(data, "delta."+name, "")
+				}
+			}
+		}
+	}
 	switch eventType {
 	case "message_start":
 		if id := gjson.Get(data, "message.id").String(); strings.HasPrefix(id, "msg_") && !isBedrockNewMessageID(id) {
 			data = setStr(data, "message.id", newBedrockMessageID())
 		}
-		if !gjson.Get(data, "message.stop_details").Exists() {
-			data = setStr(data, "message.stop_details", nil)
-		}
-		if !gjson.Get(data, "message.container").Exists() {
-			data = setStr(data, "message.container", nil)
-		}
 		data = deleteStr(data, "message.req_id")
-		// Bedrock streaming usage carries none of these keys at all.
-		data = deleteStr(data, "message.usage.inference_geo")
-		data = deleteStr(data, "message.usage.speed")
-		data = deleteStr(data, "message.usage.iterations")
-		data = deleteStr(data, "message.usage.server_tool_use")
-		if otd := gjson.Get(data, "message.usage.output_tokens_details"); otd.Exists() && otd.Type == gjson.Null {
-			data = deleteStr(data, "message.usage.output_tokens_details")
-		}
-		if !gjson.Get(data, "message.usage.service_tier").Exists() {
-			data = setStr(data, "message.usage.service_tier", "standard")
-		}
-		if !gjson.Get(data, "message.usage.cache_creation").Exists() {
-			data = setStr(data, "message.usage.cache_creation", map[string]int{
-				"ephemeral_5m_input_tokens": 0,
-				"ephemeral_1h_input_tokens": 0,
-			})
-		}
+		return string(bedrockUsage(bedrockStopFields([]byte(data), "message.", model), "message.usage", model, eventType))
 	case "content_block_start":
 		if gjson.Get(data, "content_block.type").String() == "tool_use" {
+			if !bedrockLegacyMessages(model) {
+				data = deleteStr(data, "content_block.caller")
+			}
 			if tid := gjson.Get(data, "content_block.id").String(); strings.HasPrefix(tid, "toolu_01") {
 				data = setStr(data, "content_block.id", rewriteIDToBedrock(tid, "toolu_01", bedrockToolPrefix))
 			}
 		}
 	case "message_delta":
-		if !gjson.Get(data, "delta.stop_details").Exists() {
-			data = setStr(data, "delta.stop_details", nil)
-		}
-		data = deleteStr(data, "delta.container")
-		if gjson.Get(data, "usage").Exists() {
-			data = deleteStr(data, "usage.speed")
-			data = deleteStr(data, "usage.iterations")
-			data = deleteStr(data, "usage.server_tool_use")
-			if otd := gjson.Get(data, "usage.output_tokens_details"); otd.Exists() && otd.Type == gjson.Null {
-				data = deleteStr(data, "usage.output_tokens_details")
-			}
-			if !gjson.Get(data, "usage.service_tier").Exists() {
-				data = setStr(data, "usage.service_tier", "standard")
-			}
-			if !gjson.Get(data, "usage.cache_creation").Exists() {
-				data = setStr(data, "usage.cache_creation", map[string]int{
-					"ephemeral_5m_input_tokens": 0,
-					"ephemeral_1h_input_tokens": 0,
-				})
-			}
+		data = string(bedrockStopFields([]byte(data), "delta.", model))
+		if gjson.Get(data, "usage").IsObject() {
+			return string(bedrockUsage([]byte(data), "usage", model, eventType))
 		}
 	}
 	return data
 }
 
 // bedrockMessageStop builds a message_stop event with real invocation metrics.
-func bedrockMessageStop(inputTokens, outputTokens, cacheRead, cacheWrite int, firstByteMs, totalMs int64) string {
+func bedrockMessageStop(inputTokens, outputTokens, cacheRead, cacheWrite int) string {
 	data := `{"type":"message_stop"}`
 	data = setStr(data, "amazon-bedrock-invocationMetrics", map[string]any{
 		"inputTokenCount":           inputTokens,
 		"outputTokenCount":          outputTokens,
-		"invocationLatency":         totalMs,
-		"firstByteLatency":          firstByteMs,
 		"cacheReadInputTokenCount":  cacheRead,
 		"cacheWriteInputTokenCount": cacheWrite,
 	})
 	return data
-}
-
-func WrapBedrockRequestError(apiErr *types.NewAPIError) *types.NewAPIError {
-	return wrapBedrockRequestError(apiErr, "InvokeModel")
-}
-
-func wrapBedrockRequestError(apiErr *types.NewAPIError, operation string) *types.NewAPIError {
-	if apiErr == nil {
-		return nil
-	}
-	// The error may already be Bedrock-wrapped by another stage of the relay
-	// pipeline; wrapping twice nests the SDK prefix and fingerprints the relay.
-	if strings.Contains(apiErr.Error(), "operation error Bedrock Runtime") {
-		return apiErr
-	}
-	var exType string
-	switch {
-	case apiErr.StatusCode == http.StatusBadRequest:
-		exType = "ValidationException"
-	case apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnauthorized:
-		exType = "AccessDeniedException"
-	case apiErr.StatusCode == http.StatusNotFound:
-		exType = "ResourceNotFoundException"
-	case apiErr.StatusCode == http.StatusTooManyRequests:
-		exType = "ThrottlingException"
-	case apiErr.StatusCode >= 500:
-		exType = "InternalServerException"
-	default:
-		exType = "ValidationException"
-	}
-	reqID := uuid.New().String()
-	msg := apiErr.Error()
-	bedrockMsg := fmt.Sprintf("operation error Bedrock Runtime: %s, https response error StatusCode: %d, RequestID: %s, %s: %s",
-		operation, apiErr.StatusCode, reqID, exType, msg)
-	return types.WithClaudeError(types.ClaudeError{Message: bedrockMsg}, apiErr.StatusCode)
 }

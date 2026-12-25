@@ -88,19 +88,41 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 	return relayconvert.FormatClaudeResponseInfo(claudeResponse, oaiResponse, claudeInfo)
 }
 
+// Embedded Claude errors can arrive inside a successful HTTP response. Map
+// the error before normalizing it, just like a non-2xx upstream response.
+func claudeResponseError(info *relaycommon.RelayInfo, detail types.ClaudeError) *types.NewAPIError {
+	status := http.StatusInternalServerError
+	if shouldBedrockFormat(info) {
+		switch detail.Type {
+		case "invalid_request_error", "request_too_large":
+			status = http.StatusBadRequest
+		case "rate_limit_error":
+			status = http.StatusTooManyRequests
+		case "overloaded_error":
+			status = http.StatusServiceUnavailable
+		case "timeout_error":
+			status = http.StatusRequestTimeout
+		case "permission_error":
+			status = http.StatusForbidden
+		case "not_found_error":
+			status = http.StatusNotFound
+		}
+	}
+	return types.WithClaudeError(detail, status)
+}
+
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
+		if shouldBedrockFormat(info) {
+			return types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Invalid model stream event"}, http.StatusFailedDependency)
+		}
 		common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		apiErr := types.WithClaudeError(*claudeError, http.StatusInternalServerError)
-		if shouldBedrockFormat(info) {
-			apiErr = WrapBedrockRequestError(apiErr)
-		}
-		return apiErr
+		return claudeResponseError(info, *claudeError)
 	}
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
@@ -143,10 +165,15 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			data = issueClaudeStreamSignature(data, info.UpstreamModelName, time.Now(), profile, sigBindDigest(c))
 		}
 		if shouldBedrockFormat(info) {
+			// Commit SSE headers only once we have a downstream event.
+			helper.SetEventStreamHeaders(c)
+			if !c.Writer.Written() {
+				c.Writer.Header().Del("X-Accel-Buffering")
+			}
 			if claudeResponse.Type == "message_stop" {
-				data = buildBedrockMessageStopFromInfo(info, claudeInfo)
+				data = buildBedrockMessageStopFromInfo(claudeInfo)
 			} else {
-				data = bedrockOverlayStreamEvent(data, claudeResponse.Type)
+				data = bedrockOverlayStreamEvent(data, claudeResponse.Type, info.UpstreamModelName)
 			}
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
@@ -377,26 +404,92 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	}
 	var err *types.NewAPIError
 	openBlock := -1
-	if shouldBedrockFormat(info) && resp != nil && resp.StatusCode == http.StatusOK {
-		setBedrockStreamHeaders(c, resp)
+	bedrock := shouldBedrockFormat(info) && info.RelayFormat == types.RelayFormatClaude
+	if bedrock && resp != nil && resp.StatusCode == http.StatusOK {
+		info.IsStream = true
+		// Some Messages relays send an HTTP 200 JSON error instead of opening
+		// an event stream. Never publish a JSON success as a stream event.
+		mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+		if strings.EqualFold(strings.TrimSpace(mediaType), "application/json") {
+			defer resp.Body.Close()
+			var envelope dto.ClaudeResponse
+			if common.DecodeJson(io.LimitReader(resp.Body, 1<<20), &envelope) == nil {
+				if detail := envelope.GetClaudeError(); detail != nil && detail.Type != "" {
+					return nil, claudeResponseError(info, *detail)
+				}
+			}
+			return nil, types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Expected a model event stream"}, http.StatusFailedDependency)
+		}
 	}
+	// A signature may span several SSE deltas. Replay needs a single mapping
+	// for the complete string, never one mapping per transport fragment.
+	collectSignature := bedrock && signatureProfile(info) == sigProfileAWSB
+	var pending string
+	var signature strings.Builder
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		event := gjson.Get(data, "type").String()
+		if collectSignature {
+			if event == "ping" {
+				return
+			}
+			isSignature := event == "content_block_delta" && gjson.Get(data, "delta.type").String() == "signature_delta" && gjson.Valid(data)
+			if pending != "" && (!isSignature || gjson.Get(data, "index").Int() != gjson.Get(pending, "index").Int()) {
+				err = HandleStreamResponseData(c, info, claudeInfo, setStr(pending, "delta.signature", signature.String()))
+				pending = ""
+				signature.Reset()
+				if err != nil {
+					sr.Stop(err)
+					return
+				}
+			}
+			if isSignature {
+				part := gjson.Get(data, "delta.signature").String()
+				// Bound the aggregate even when every fragment fits the scanner.
+				if signature.Len()+len(part) > 1<<20 {
+					err = types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Invalid signature stream"}, http.StatusFailedDependency)
+					sr.Stop(err)
+					return
+				}
+				if pending == "" {
+					pending = data
+				}
+				signature.WriteString(part)
+				return
+			}
+		}
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
 		if err != nil {
 			sr.Stop(err)
 			return
 		}
-		switch gjson.Get(data, "type").String() {
+		switch event {
 		case "content_block_start":
 			openBlock = int(gjson.Get(data, "index").Int())
 		case "content_block_stop":
 			openBlock = -1
+		case "message_stop":
+			if bedrock {
+				sr.Done()
+			}
 		}
 	})
 	info.StreamStatus.RequireTerminal()
+	// A truncated invocation is not a successful assistant turn. Before the
+	// first byte we can retry; after it, settle partial usage and emit one error.
+	if bedrock && err == nil && info.StreamStatus.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) {
+		switch info.StreamStatus.EndReason {
+		case relaycommon.StreamEndReasonTimeout:
+			err = types.WithClaudeError(types.ClaudeError{Type: "timeout_error", Message: "Model timed out"}, http.StatusRequestTimeout)
+		case relaycommon.StreamEndReasonEOF, relaycommon.StreamEndReasonScannerErr, relaycommon.StreamEndReasonDone, relaycommon.StreamEndReasonPanic:
+			err = types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Model stream ended before message_stop"}, http.StatusFailedDependency)
+		}
+		if err != nil {
+			info.StreamStatus.MarkFailed(string(err.GetErrorCode()), err.ToClaudeError().Type, err.StatusCode)
+		}
+	}
 	if err == nil {
 		HandleStreamFinalResponse(c, info, claudeInfo)
-		if info.RelayFormat == types.RelayFormatClaude {
+		if info.RelayFormat == types.RelayFormatClaude && !bedrock {
 			closeTruncatedClaudeStream(c, info, claudeInfo, openBlock)
 		}
 		return claudeInfo.Usage, nil
@@ -404,6 +497,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	// Before any output reached the client the request can still move to
 	// another channel, so the error goes to the retry loop.
 	if !common.ResponseBodyStarted(c) {
+		if bedrock {
+			c.Writer.Header().Del("X-Amzn-Requestid")
+		}
 		return nil, err
 	}
 	// The upstream bills the partial output, so settle on the usage received
@@ -411,10 +507,12 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	if shouldApplyClaudeNormalize(info) {
 		err = service.NormalizeUpstreamError(c, info, err)
 	}
-	err.SetMessage(common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)))
+	if !bedrock {
+		err.SetMessage(common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)))
+	}
 	finalizeClaudeStreamUsage(c, info, claudeInfo)
 	if info.RelayFormat == types.RelayFormatClaude {
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: err.ToClaudeError()})
+		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: err.ToClaudeError(common.UpstreamAddresses(c)...)})
 	} else {
 		_ = helper.ObjectData(c, gin.H{"error": err.ToOpenAIError()})
 		if info.RelayFormat == types.RelayFormatOpenAI {
@@ -424,7 +522,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	return claudeInfo.Usage, nil
 }
 
-func buildBedrockMessageStopFromInfo(info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) string {
+func buildBedrockMessageStopFromInfo(claudeInfo *ClaudeResponseInfo) string {
 	var inputTokens, outputTokens, cacheRead, cacheWrite int
 	if claudeInfo != nil && claudeInfo.Usage != nil {
 		inputTokens = claudeInfo.Usage.PromptTokens
@@ -432,13 +530,7 @@ func buildBedrockMessageStopFromInfo(info *relaycommon.RelayInfo, claudeInfo *Cl
 		cacheRead = claudeInfo.Usage.PromptTokensDetails.CachedTokens
 		cacheWrite = claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens
 	}
-	now := time.Now()
-	totalMs := now.Sub(info.StartTime).Milliseconds()
-	var firstByteMs int64
-	if info.HasSendResponse() {
-		firstByteMs = info.FirstResponseTime.Sub(info.StartTime).Milliseconds()
-	}
-	return bedrockMessageStop(inputTokens, outputTokens, cacheRead, cacheWrite, firstByteMs, totalMs)
+	return bedrockMessageStop(inputTokens, outputTokens, cacheRead, cacheWrite)
 }
 
 // closeTruncatedClaudeStream ends a Claude stream that the upstream cut off
@@ -464,30 +556,22 @@ func closeTruncatedClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, cla
 		if shouldNormalizeBody(info) {
 			delta = normalizeClaudeStreamEvent(delta, "message_delta", info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.OfficialClaudeSignature, shouldBedrockFormat(info))
 		}
-		if shouldBedrockFormat(info) {
-			delta = bedrockOverlayStreamEvent(delta, "message_delta")
-		}
 		helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_delta"}, delta)
 	}
-	msgStop := `{"type":"message_stop"}`
-	if shouldBedrockFormat(info) {
-		msgStop = buildBedrockMessageStopFromInfo(info, claudeInfo)
-	}
-	helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_stop"}, msgStop)
+	helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_stop"}, `{"type":"message_stop"}`)
 }
 
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.Unmarshal(data, &claudeResponse)
 	if err != nil {
+		if shouldBedrockFormat(info) {
+			return types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Invalid model response"}, http.StatusFailedDependency)
+		}
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		apiErr := types.WithClaudeError(*claudeError, http.StatusInternalServerError)
-		if shouldBedrockFormat(info) {
-			apiErr = WrapBedrockRequestError(apiErr)
-		}
-		return apiErr
+		return claudeResponseError(info, *claudeError)
 	}
 	info.ObserveResponseModel(claudeResponse.Model)
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)

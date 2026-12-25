@@ -491,28 +491,63 @@ func TestProcessChannelErrorRecordsOriginalUpstreamErrorForAdmins(t *testing.T) 
 
 func TestWrapBedrockErrorFormatNoDoubleWrap(t *testing.T) {
 	original := makeAPIError("temperature: range: 0..1", http.StatusBadRequest)
-	wrapped := wrapBedrockErrorFormat(original)
+	wrapped := FormatBedrockError(original, false)
 	require.Contains(t, wrapped.Error(), "operation error Bedrock Runtime")
 
-	reWrapped := wrapBedrockErrorFormat(wrapped)
+	reWrapped := FormatBedrockError(wrapped, false)
 	assert.Equal(t, wrapped.Error(), reWrapped.Error(), "already-wrapped error must not be wrapped again")
 }
 
 func TestWrapBedrockErrorFormatStreamOperationPrefix(t *testing.T) {
 	inner := "operation error Bedrock Runtime: InvokeModelWithResponseStream, https response error StatusCode: 400, RequestID: abc, ValidationException: stream cannot be true when max_tokens is 0"
-	wrapped := wrapBedrockErrorFormat(types.WithClaudeError(types.ClaudeError{Message: inner}, http.StatusBadRequest))
+	wrapped := FormatBedrockError(types.WithClaudeError(types.ClaudeError{Message: inner}, http.StatusBadRequest), false)
 	assert.Contains(t, wrapped.Error(),
 		"InvokeModelWithResponseStream: operation error Bedrock Runtime: InvokeModelWithResponseStream")
-	reWrapped := wrapBedrockErrorFormat(wrapped)
+	reWrapped := FormatBedrockError(wrapped, false)
 	assert.Equal(t, wrapped.Error(), reWrapped.Error(), "stream op prefix must not double-wrap")
-	assert.Equal(t, "aws_invoke_error", wrapped.ToClaudeError().Type)
+	assert.Equal(t, "<nil>", wrapped.ToClaudeError().Type)
 }
 
-func TestWrapBedrockErrorFormat400KeepsAwsInvokeErrorType(t *testing.T) {
-	wrapped := wrapBedrockErrorFormat(makeAPIError("temperature: range: 0..1", http.StatusBadRequest))
+func TestWrapBedrockErrorFormat400PreservesMissingSDKCode(t *testing.T) {
+	wrapped := FormatBedrockError(makeAPIError("temperature: range: 0..1", http.StatusBadRequest), false)
 	require.Contains(t, wrapped.Error(), "InvokeModel: operation error Bedrock Runtime")
-	assert.Equal(t, "aws_invoke_error", wrapped.ToClaudeError().Type)
+	assert.Equal(t, "<nil>", wrapped.ToClaudeError().Type)
 
-	overloaded := wrapBedrockErrorFormat(makeAPIError("boom", http.StatusInternalServerError))
+	overloaded := FormatBedrockError(makeAPIError("boom", http.StatusInternalServerError), false)
 	assert.Equal(t, "api_error", overloaded.ToClaudeError().Type, "non-400 keeps the documented type")
+}
+
+func TestBedrockClientErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		stream                              bool
+		status                              int
+		detail, operation, exception, retry string
+	}{
+		{"ordinary validation", false, 400, "bad parameter", "InvokeModel", "ValidationException", ""},
+		{"stream validation", true, 400, "bad parameter", "InvokeModelWithResponseStream", "ValidationException", ""},
+		{"throttle", true, 429, "upstream rate limit", "InvokeModelWithResponseStream", "ThrottlingException", "5"},
+		{"unavailable", false, 503, "upstream unavailable", "InvokeModel", "ServiceUnavailableException", "5"},
+		{"timeout", true, 408, "timed out", "InvokeModelWithResponseStream", "ModelTimeoutException", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, RelayFormat: types.RelayFormatClaude, IsStream: tc.stream}
+			info.ChannelSetting.ForceBedrockFormat = true
+			original := makeAPIError(tc.detail, tc.status)
+			got := NormalizeUpstreamError(c, info, original)
+			require.Equal(t, tc.status, got.StatusCode)
+			client := got.ToClaudeError()
+			assert.Contains(t, client.Message, tc.operation+": operation error Bedrock Runtime: "+tc.operation+",")
+			assert.Contains(t, client.Message, tc.exception+": ")
+			assert.Equal(t, tc.retry, UpstreamErrorRetryAfter(c, got))
+			if tc.status == 400 {
+				assert.Equal(t, "<nil>", client.Type)
+			}
+			if tc.retry != "" {
+				assert.NotContains(t, client.Message, tc.detail)
+			}
+			assert.Equal(t, tc.detail, original.Error())
+		})
+	}
 }

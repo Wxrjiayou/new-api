@@ -265,7 +265,13 @@ func NormalizeUpstreamError(c *gin.Context, info *relaycommon.RelayInfo, apiErr 
 	var normalized *types.NewAPIError
 	overloaded := false
 	status := apiErr.StatusCode
+	bedrock := info.ChannelMeta != nil && info.ChannelSetting.ForceBedrockFormat
 	switch {
+	case bedrock && status == 529:
+		normalized = types.WithClaudeError(types.ClaudeError{Type: "overloaded_error", Message: "Overloaded"}, http.StatusServiceUnavailable)
+		overloaded = true
+	case bedrock && status == http.StatusGatewayTimeout:
+		normalized = types.WithClaudeError(types.ClaudeError{Type: "timeout_error", Message: "Model timed out"}, http.StatusRequestTimeout)
 	case status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable:
 		normalized = types.NewOpenAIError(errors.New("Overloaded"), types.ErrorCodeBadResponseStatusCode, status)
 		overloaded = true
@@ -274,7 +280,7 @@ func NormalizeUpstreamError(c *gin.Context, info *relaycommon.RelayInfo, apiErr 
 		normalized = redactUpstreamErrorMessage(apiErr)
 	default:
 		overloadedStatus := http.StatusServiceUnavailable
-		if info.RelayFormat == types.RelayFormatClaude {
+		if !bedrock && info.RelayFormat == types.RelayFormatClaude {
 			overloadedStatus = 529
 		}
 		claudeRules := info.RelayFormat == types.RelayFormatClaude || (info.ChannelMeta != nil && IsClaudeUpstream(info.ApiType))
@@ -291,15 +297,17 @@ func NormalizeUpstreamError(c *gin.Context, info *relaycommon.RelayInfo, apiErr 
 			normalized = redactUpstreamErrorMessage(apiErr)
 		}
 	}
+	// Format the final, redacted error only once. Retry-After is keyed by the
+	// exact error object returned to the controller.
+	if bedrock {
+		normalized = FormatBedrockError(normalized, info.IsStream)
+	}
 	if normalized == apiErr {
 		return apiErr
 	}
 	common.SetContextKey(c, upstreamOriginalErrorKey, apiErr)
 	if overloaded {
 		common.SetContextKey(c, upstreamOverloadedErrorKey, normalized)
-	}
-	if info.ChannelMeta != nil && info.ChannelSetting.ForceBedrockFormat {
-		normalized = wrapBedrockErrorFormat(normalized)
 	}
 	return normalized
 }
@@ -375,7 +383,7 @@ func redactUpstreamErrorMessage(apiErr *types.NewAPIError) *types.NewAPIError {
 	return &redacted
 }
 
-func bedrockExceptionType(status int) string {
+func bedrockExceptionType(status int, stream bool) string {
 	switch {
 	case status == http.StatusBadRequest:
 		return "ValidationException"
@@ -385,6 +393,14 @@ func bedrockExceptionType(status int) string {
 		return "ResourceNotFoundException"
 	case status == http.StatusTooManyRequests:
 		return "ThrottlingException"
+	case status == http.StatusRequestTimeout:
+		return "ModelTimeoutException"
+	case status == http.StatusFailedDependency && stream:
+		return "ModelStreamErrorException"
+	case status == http.StatusFailedDependency:
+		return "ModelErrorException"
+	case status == http.StatusServiceUnavailable:
+		return "ServiceUnavailableException"
 	case status >= 500:
 		return "InternalServerException"
 	default:
@@ -392,35 +408,31 @@ func bedrockExceptionType(status int) string {
 	}
 }
 
-func wrapBedrockErrorFormat(apiErr *types.NewAPIError) *types.NewAPIError {
+// FormatBedrockError applies the Messages gateway's SDK error envelope after
+// validation or upstream error classification, without changing retry flags.
+func FormatBedrockError(apiErr *types.NewAPIError, stream bool) *types.NewAPIError {
 	if apiErr == nil {
 		return nil
 	}
-	// Errors already wrapped elsewhere in the relay pipeline (or by a
-	// Bedrock-format upstream) keep their SDK shell — never nest it twice —
-	// but still get the leading operation prefix the Bedrock SDK emits.
-	alreadyBedrock := strings.Contains(apiErr.Error(), "operation error Bedrock Runtime")
-	var bedrockMsg string
-	if alreadyBedrock {
-		bedrockMsg = apiErr.Error()
-		// The leading wrap names the same operation the SDK shell carries;
-		// the streaming operation contains the plain one as a substring.
+	operation := "InvokeModel"
+	if stream {
+		operation = "InvokeModelWithResponseStream"
+	}
+	bedrockMsg := apiErr.Error()
+	if strings.Contains(bedrockMsg, "operation error Bedrock Runtime:") {
+		// An actual SDK error already identifies its operation and request ID.
+		operation = "InvokeModel"
 		if strings.Contains(bedrockMsg, "operation error Bedrock Runtime: InvokeModelWithResponseStream") {
-			if !strings.HasPrefix(bedrockMsg, "InvokeModelWithResponseStream: ") {
-				bedrockMsg = "InvokeModelWithResponseStream: " + bedrockMsg
-			}
-		} else if !strings.HasPrefix(bedrockMsg, "InvokeModel: ") {
-			bedrockMsg = "InvokeModel: " + bedrockMsg
+			operation = "InvokeModelWithResponseStream"
+		}
+		if !strings.HasPrefix(bedrockMsg, operation+": ") {
+			bedrockMsg = operation + ": " + bedrockMsg
 		}
 	} else {
-		requestID := uuid.New().String()
-		exType := bedrockExceptionType(apiErr.StatusCode)
-		bedrockMsg = fmt.Sprintf("InvokeModel: operation error Bedrock Runtime: InvokeModel, https response error StatusCode: %d, RequestID: %s, %s: %s",
-			apiErr.StatusCode, requestID, exType, apiErr.Error())
+		bedrockMsg = fmt.Sprintf("%s: operation error Bedrock Runtime: %s, https response error StatusCode: %d, RequestID: %s, %s: %s", operation, operation, apiErr.StatusCode, uuid.New().String(), bedrockExceptionType(apiErr.StatusCode, stream), bedrockMsg)
 	}
-	// XDM/XJB-class gateways surface the internal AWS invoke error code for
-	// Bedrock 400s; mirror it instead of the status-mapped official type.
-	// Other statuses keep the documented Claude error types.
+	// The reference Messages API serializes the absent SDK validation code
+	// as the literal string "<nil>". Keep status and internal retry metadata intact.
 	is400 := apiErr.StatusCode == http.StatusBadRequest
 	if bedrockMsg == apiErr.Error() && !is400 {
 		return apiErr
@@ -431,20 +443,20 @@ func wrapBedrockErrorFormat(apiErr *types.NewAPIError) *types.NewAPIError {
 	case types.OpenAIError:
 		relayErr.Message = bedrockMsg
 		if is400 {
-			relayErr.Type = "aws_invoke_error"
-			relayErr.Code = "aws_invoke_error"
+			relayErr.Type = "<nil>"
+			relayErr.Code = nil
 		}
 		wrapped.RelayError = relayErr
 	case types.ClaudeError:
 		relayErr.Message = bedrockMsg
 		if is400 {
-			relayErr.Type = "aws_invoke_error"
+			relayErr.Type = "<nil>"
 		}
 		wrapped.RelayError = relayErr
 	default:
 		claudeErr := types.ClaudeError{Message: bedrockMsg}
 		if is400 {
-			claudeErr.Type = "aws_invoke_error"
+			claudeErr.Type = "<nil>"
 		}
 		wrapped.RelayError = claudeErr
 	}

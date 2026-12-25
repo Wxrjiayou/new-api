@@ -75,8 +75,13 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
-	if !model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
-		!info.ChannelSetting.PassThroughBodyEnabled &&
+	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	// Channel validation forbids this combination, but the global setting can
+	// still enable passthrough and bypass signature restoration on later turns.
+	if passThrough && (info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.ForceBedrockFormat) {
+		return types.WithClaudeError(types.ClaudeError{Type: "overloaded_error", Message: "Bedrock signature mapping requires request body conversion"}, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
+	if !passThrough &&
 		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
@@ -88,7 +93,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if passThrough {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -128,6 +133,11 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return newAPIError
 		}
 		jsonData, sigRestore := claude.RestoreAWSClaudeSignatureIDs(jsonData)
+		// Never send an unresolved gateway signature to the upstream. A cache
+		// outage is temporary, not a validation failure on the client's part.
+		if sigRestore.LookupFailed && (info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.ForceBedrockFormat) {
+			return types.WithClaudeError(types.ClaudeError{Type: "overloaded_error", Message: "Thinking signature lookup unavailable"}, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
 		if sigRestore.Seen() {
 			logger.LogInfo(c, common.LogText("claude signature restore: restored=%d rejected=%d bound_rejected=%d passthrough=%d channel_id=%d",
 				sigRestore.Restored, sigRestore.Rejected, sigRestore.RejectedBound, sigRestore.Passthrough, info.ChannelId))
@@ -137,11 +147,14 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			if sigRestore.RejectedIsBound {
 				reason = ". The block is bound to a different conversation"
 			}
-			return types.NewErrorWithStatusCode(
-				fmt.Errorf("%s: Invalid `signature` in `thinking` block%s", sigRestore.RejectedPath, reason),
+			err := fmt.Errorf("%s: Invalid `signature` in `thinking` block%s", sigRestore.RejectedPath, reason)
+			if info.ChannelSetting.ForceBedrockFormat {
+				return types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: err.Error()}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			return types.NewErrorWithStatusCode(err,
 				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		if info.ChannelSetting.OfficialClaudeSignature || info.ChannelSetting.AWSBClaudeSignature {
+		if info.ChannelSetting.OfficialClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.ForceBedrockFormat {
 			if digest := claude.SignaturePrefixDigest(jsonData, -1); len(digest) > 0 {
 				common.SetContextKey(c, constant.ContextKeyClaudeSigPrefixDigest, digest)
 			}
@@ -169,9 +182,6 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			if info.ChannelSetting.ForceBedrockFormat {
-				newAPIError = claude.WrapBedrockRequestError(newAPIError)
-			}
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError

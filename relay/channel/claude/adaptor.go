@@ -37,15 +37,11 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
 	if shouldNormalizeTools(info) {
 		if apiErr := rejectUnsupportedServerTools(request); apiErr != nil {
-			if shouldBedrockFormat(info) {
-				apiErr = WrapBedrockRequestError(apiErr)
-			}
 			return nil, apiErr
 		}
 	}
 	if shouldBedrockFormat(info) {
-		// Must run before the explicit-zero rewrite below, and the SDK shell
-		// must name the operation the request shape actually invokes.
+		// Validate the original parameters before any defaulting or rewriting.
 		// fallbacks has no DTO home, so the raw body is the only place it
 		// can still be seen; a storage failure degrades to no-fallbacks
 		// (today's pass-through behaviour) instead of a false rejection.
@@ -54,10 +50,10 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 			rawBody, _ = storage.Bytes()
 		}
 		if apiErr := rejectBedrockIncompatibleParams(request, rawBody); apiErr != nil {
-			return nil, wrapBedrockRequestError(apiErr, bedrockRequestOperation(request))
+			return nil, apiErr
 		}
 		if apiErr := rejectUnsupportedImageMediaTypes(request); apiErr != nil {
-			return nil, WrapBedrockRequestError(apiErr)
+			return nil, apiErr
 		}
 		restoreBedrockIDs(request)
 	}
@@ -98,7 +94,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 			request.MaxTokens = &clamped
 		}
 		if apiErr := rejectInvalidThinkingBudget(request); apiErr != nil {
-			return nil, WrapBedrockRequestError(apiErr)
+			return nil, apiErr
 		}
 	}
 	// ApplyClaudeThinkingModel no longer rewrites request.Model. Do not write

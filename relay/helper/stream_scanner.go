@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -158,7 +159,8 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	generalSettings := operation_setting.GetGeneralSetting()
-	pingEnabled := generalSettings.PingIntervalEnabled && !info.DisablePing
+	bedrock := info.RelayFormat == types.RelayFormatClaude && info.ChannelMeta != nil && info.ChannelSetting.ForceBedrockFormat
+	pingEnabled := generalSettings.PingIntervalEnabled && !info.DisablePing && !bedrock
 	pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
 	if pingInterval <= 0 {
 		pingInterval = DefaultPingInterval
@@ -194,10 +196,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	defer cleanup()
 
 	scanner.Split(bufio.ScanLines)
-	if info.ChannelMeta == nil || !(info.ChannelSetting.NormalizeClaudeHeaders || info.ChannelSetting.ForceClaudeFormat) {
+	if info.ChannelMeta == nil || !(info.ChannelSetting.NormalizeClaudeHeaders || info.ChannelSetting.ForceClaudeFormat || bedrock) {
 		copyCodexSSEHeaders(c, resp)
 	}
-	SetEventStreamHeaders(c)
+	if !bedrock {
+		SetEventStreamHeaders(c)
+	}
 
 	ctx = context.WithValue(ctx, "stop_chan", stopChan)
 

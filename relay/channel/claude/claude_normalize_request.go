@@ -3,6 +3,7 @@ package claude
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/tidwall/gjson"
 
@@ -19,7 +20,9 @@ var unsupportedServerTools = map[string]bool{
 	"web_search_20260318":     true,
 	"web_fetch_20250910":      true,
 	"web_fetch_20260209":      true,
+	"code_execution_20250522": true,
 	"code_execution_20250825": true,
+	"code_execution_20260120": true,
 }
 
 // rejectInvalidThinkingBudget mimics Bedrock validation: enabled thinking
@@ -39,14 +42,62 @@ func rejectInvalidThinkingBudget(request *dto.ClaudeRequest) *types.NewAPIError 
 	return nil
 }
 
-// rejectBedrockIncompatibleParams mimics the strict Bedrock Runtime request
-// schema (pydantic extra=forbid): fields that exist in our DTO but are
-// silently filtered before forwarding, the unsupported priority service tier,
-// the server-side fallbacks field (no DTO home — parsed away, so detected on
-// the raw body), and the stream + max_tokens=0 conflict must be rejected with
-// the upstream validation text verbatim instead of passing through as if
-// accepted.
+// Validate Messages fields before defaults and channel filters can drop or
+// change them. Explicit zeroes in sampling parameters count as supplied.
+// https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html
 func rejectBedrockIncompatibleParams(request *dto.ClaudeRequest, rawBody []byte) *types.NewAPIError {
+	if len(request.Messages) > 2000 {
+		return bedrockParamRejected("messages: List should have at most 2000 items")
+	}
+	for i, message := range request.Messages {
+		if message.Role != "user" && message.Role != "assistant" {
+			return bedrockParamRejected(fmt.Sprintf("messages.%d.role: Input should be 'user' or 'assistant'", i))
+		}
+		if message.Content == nil {
+			return bedrockParamRejected(fmt.Sprintf("messages.%d.content: Field required", i))
+		}
+	}
+	if t := request.Temperature; t != nil && (*t < 0 || *t > 1) {
+		return bedrockParamRejected("temperature: range: 0..1")
+	}
+	if p := request.TopP; p != nil && (*p < 0 || *p > 1) {
+		return bedrockParamRejected("top_p: range: 0..1")
+	}
+	if k := request.TopK; k != nil && (*k < 0 || *k > 500) {
+		return bedrockParamRejected("top_k: range: 0..500")
+	}
+	// The conflict takes precedence over the per-model sampling restrictions.
+	model := strings.ToLower(request.Model)
+	samplingDeprecated := false
+	switch model {
+	case "claude-haiku-5-5", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6":
+		samplingDeprecated = true
+	}
+	if request.Temperature != nil && request.TopP != nil && (samplingDeprecated || strings.HasPrefix(model, "claude-sonnet-4-5") || model == "claude-sonnet-4-6" || strings.HasPrefix(model, "claude-haiku-4-5") || strings.HasPrefix(model, "claude-opus-4-5") || model == "claude-opus-4-6") {
+		return bedrockParamRejected("`temperature` and `top_p` cannot both be specified for this model. Please use only one.")
+	}
+	if samplingDeprecated {
+		switch {
+		case request.Temperature != nil && *request.Temperature != 1:
+			return bedrockParamRejected("`temperature` is deprecated for this model.")
+		case request.TopP != nil:
+			return bedrockParamRejected("`top_p` is deprecated for this model.")
+		case request.TopK != nil:
+			return bedrockParamRejected("`top_k` is deprecated for this model.")
+		}
+	}
+	switch model {
+	case "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6":
+		if choice := gjson.GetBytes(rawBody, "tool_choice.type").String(); choice == "tool" || choice == "any" {
+			return bedrockParamRejected(`tool_choice: type "tool" and "any" are not supported for this model.`)
+		}
+	}
+	if len(request.ChatTemplateKwargs) > 0 {
+		return bedrockParamRejected("chat_template_kwargs: Extra inputs are not permitted")
+	}
+	if request.MaxTokensToSample != nil {
+		return bedrockParamRejected("max_tokens_to_sample: Extra inputs are not permitted")
+	}
 	if request.InferenceGeo != "" {
 		return bedrockParamRejected("inference_geo: Extra inputs are not permitted")
 	}
@@ -71,15 +122,6 @@ func bedrockParamRejected(msg string) *types.NewAPIError {
 		Type:    "invalid_request_error",
 		Message: msg,
 	}, http.StatusBadRequest)
-}
-
-// bedrockRequestOperation names the Invoke call the request shape maps to;
-// the Bedrock SDK error shell quotes the same operation in both places.
-func bedrockRequestOperation(request *dto.ClaudeRequest) string {
-	if request.Stream != nil && *request.Stream {
-		return "InvokeModelWithResponseStream"
-	}
-	return "InvokeModel"
 }
 
 // rejectUnsupportedServerTools checks the request tools for server-side tool

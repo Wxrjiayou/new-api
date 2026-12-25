@@ -382,10 +382,10 @@ func TestBedrockOverlaySpeed(t *testing.T) {
 	assert.False(t, gjson.GetBytes(result, "usage.speed").Exists())
 
 	start := `{"type":"message_start","message":{"id":"msg_bdrk_01x","usage":{"input_tokens":8,"speed":"standard"}}}`
-	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(start, "message_start"), "message.usage.speed").Exists())
+	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(start, "message_start", ""), "message.usage.speed").Exists())
 
 	delta := `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":16,"speed":"standard"}}`
-	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(delta, "message_delta"), "usage.speed").Exists())
+	assert.False(t, gjson.Get(bedrockOverlayStreamEvent(delta, "message_delta", ""), "usage.speed").Exists())
 }
 
 func TestBedrockOverlayTopLevelKeyOrder(t *testing.T) {
@@ -399,10 +399,10 @@ func TestBedrockOverlayTopLevelKeyOrder(t *testing.T) {
 		return true
 	})
 	assert.Equal(t, []string{
-		"id", "type", "role", "container", "content", "model",
+		"id", "type", "role", "content", "model",
 		"stop_reason", "stop_details", "stop_sequence", "usage",
-	}, keys, "5-5 generation messages-format order; container and stop_details added as nulls")
-	assert.Equal(t, gjson.Null, gjson.GetBytes(result, "container").Type, "container present as null")
+	}, keys, "Messages fields preserve explicit stop details")
+	assert.False(t, gjson.GetBytes(result, "container").Exists())
 	assert.True(t, strings.HasPrefix(gjson.GetBytes(result, "id").String(), "msg_bdrk_"))
 }
 
@@ -415,7 +415,7 @@ func TestBedrockOverlayStripsReqID(t *testing.T) {
 
 	start := `{"type":"message_start","message":{"id":"msg_01ABC","content":[],` +
 		`"stop_reason":null,"usage":{"input_tokens":8},"req_id":"req-1795676423213656529"}}`
-	got := bedrockOverlayStreamEvent(start, "message_start")
+	got := bedrockOverlayStreamEvent(start, "message_start", "")
 	assert.False(t, gjson.Get(got, "message.req_id").Exists(), "stream message_start must drop message.req_id")
 }
 
@@ -430,7 +430,7 @@ func TestBedrockOverlayMessageIDNewFormat(t *testing.T) {
 	assert.Equal(t, id, gjson.GetBytes(again, "id").String())
 
 	start := `{"type":"message_start","message":{"id":"msg_01ABC","usage":{"input_tokens":8}}}`
-	got := bedrockOverlayStreamEvent(start, "message_start")
+	got := bedrockOverlayStreamEvent(start, "message_start", "")
 	assert.Regexp(t, `^msg_bdrk_[a-z0-9]{52}$`, gjson.Get(got, "message.id").String())
 
 	// Old-format Bedrock ids from a Bedrock-upstream pool regenerate too;
@@ -466,31 +466,9 @@ func TestRejectBedrockIncompatibleParams(t *testing.T) {
 	assert.Nil(t, rejectBedrockIncompatibleParams(&dto.ClaudeRequest{MaxTokens: &zero, Stream: &notStream}, nil))
 	assert.Nil(t, rejectBedrockIncompatibleParams(&dto.ClaudeRequest{ServiceTier: "standard"}, nil))
 	assert.Nil(t, rejectBedrockIncompatibleParams(&dto.ClaudeRequest{}, nil))
-}
-
-func TestWrapBedrockRequestErrorOperationName(t *testing.T) {
-	inner := types.WithClaudeError(types.ClaudeError{
-		Type: "invalid_request_error", Message: "stream cannot be true when max_tokens is 0",
-	}, http.StatusBadRequest)
-	streamed := wrapBedrockRequestError(inner, "InvokeModelWithResponseStream")
-	assert.Contains(t, streamed.Error(),
-		"operation error Bedrock Runtime: InvokeModelWithResponseStream, https response error StatusCode: 400")
-	plain := wrapBedrockRequestError(inner, "InvokeModel")
-	assert.Contains(t, plain.Error(),
-		"operation error Bedrock Runtime: InvokeModel, https response error StatusCode: 400")
-	streamOn := true
-	assert.Equal(t, "InvokeModelWithResponseStream", bedrockRequestOperation(&dto.ClaudeRequest{Stream: &streamOn}))
-	assert.Equal(t, "InvokeModel", bedrockRequestOperation(&dto.ClaudeRequest{}))
-}
-
-func TestWrapBedrockRequestErrorNoDoubleWrap(t *testing.T) {
-	original := types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: "temperature: range: 0..1"}, http.StatusBadRequest)
-	wrapped := WrapBedrockRequestError(original)
-	require.Contains(t, wrapped.Error(), "operation error Bedrock Runtime")
-	require.Equal(t, 1, strings.Count(wrapped.Error(), "operation error Bedrock Runtime"))
-
-	reWrapped := WrapBedrockRequestError(wrapped)
-	assert.Equal(t, wrapped.Error(), reWrapped.Error(), "already-wrapped error must not be wrapped again")
+	for _, message := range []dto.ClaudeMessage{{Role: "system", Content: "bad role"}, {Role: "user"}} {
+		assert.NotNil(t, rejectBedrockIncompatibleParams(&dto.ClaudeRequest{Messages: []dto.ClaudeMessage{message}}, nil))
+	}
 }
 
 func TestBedrockRequestValidation(t *testing.T) {
@@ -560,7 +538,7 @@ func TestBedrockOverlayUsageKeyRemoval(t *testing.T) {
 
 	start := `{"type":"message_start","message":{"id":"msg_bdrk_01x","usage":{"input_tokens":8,` +
 		`"inference_geo":"global","iterations":null,"server_tool_use":null,"output_tokens_details":null,"speed":"fast"}}}`
-	streamed := bedrockOverlayStreamEvent(start, "message_start")
+	streamed := bedrockOverlayStreamEvent(start, "message_start", "")
 	for _, key := range []string{"message.usage.inference_geo", "message.usage.iterations", "message.usage.server_tool_use", "message.usage.output_tokens_details", "message.usage.speed"} {
 		assert.False(t, gjson.Get(streamed, key).Exists(), key)
 	}
@@ -871,21 +849,22 @@ func TestAWSClaudeSignatureIssueAndRestore(t *testing.T) {
 			// TestOfficialClaudeSignatureEdgeCases.
 			assert.GreaterOrEqual(t, header["f21"].varint, uint64(now.Unix()-10))
 			assert.LessOrEqual(t, header["f21"].varint, uint64(now.Unix()-5))
-			switch tc.name {
-			case "sonnet-4-6":
-				assert.Contains(t, header, "f14", "tier A carries field 14")
-				assert.Contains(t, header, "f17")
-				assert.Contains(t, header, "f22")
-				assert.NotContains(t, header, "f15")
-			case "opus-4-7":
-				assert.Contains(t, header, "f15", "tier B carries field 15")
-				assert.NotContains(t, header, "f14")
-				assert.NotContains(t, header, "f24")
-			case "opus-5":
-				assert.Contains(t, header, "f15")
-				assert.Contains(t, header, "f24", "tier C carries the trailing containers")
+			assert.EqualValues(t, 36, header["f1"].varint)
+			assert.EqualValues(t, 1, header["f2"].varint)
+			assert.Len(t, header["f5"].bytes, 64)
+			for _, field := range []string{"f14", "f15", "f17", "f22"} {
+				assert.NotContains(t, header, field)
+			}
+			if tc.name == "sonnet-4-6" {
+				assert.EqualValues(t, 1, header["f28"].varint)
+			} else {
+				assert.NotContains(t, header, "f28")
+			}
+			if tc.name == "opus-5" {
+				assert.Contains(t, header, "f24")
 				assert.Contains(t, header, "f27")
-				assert.NotContains(t, header, "f14")
+			} else {
+				assert.NotContains(t, header, "f24")
 			}
 			// Size profile is preserved per field.
 			orig, err := base64.StdEncoding.DecodeString(tc.fixture)
@@ -1020,6 +999,7 @@ func TestAWSClaudeSignatureHandlerMount(t *testing.T) {
 	}{
 		{"awsb off", `{"normalize_claude_body":true}`, false},
 		{"awsb on", `{"normalize_claude_body":true,"awsb_claude_signature":true}`, true},
+		{"bedrock", `{"force_bedrock_format":true,"awsb_claude_signature":true}`, true},
 		{"official on", `{"normalize_claude_body":true,"official_claude_signature":true}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1526,6 +1506,7 @@ func TestSignatureProfileSelection(t *testing.T) {
 	}{
 		{"redis disabled", false, `{"official_claude_signature":true}`, sigProfileNone},
 		{"official wins over awsb on legacy data", true, `{"official_claude_signature":true,"awsb_claude_signature":true}`, sigProfileOfficial},
+		{"bedrock alone", true, `{"force_bedrock_format":true}`, sigProfileAWSB},
 		{"awsb selected", true, `{"awsb_claude_signature":true}`, sigProfileAWSB},
 		{"official selected", true, `{"official_claude_signature":true}`, sigProfileOfficial},
 		{"none set", true, `{}`, sigProfileNone},
@@ -1900,4 +1881,91 @@ func TestNormalizeClaudeBody_SafeguardResultsRemoved(t *testing.T) {
 
 	delta := `{"type":"message_delta","delta":{"stop_reason":"end_turn","safeguard_results":[]},"usage":{"output_tokens":16}}`
 	assert.False(t, gjson.Get(normalizeClaudeStreamEvent(delta, "message_delta", false, false), "delta.safeguard_results").Exists())
+}
+
+func TestBedrockInputParameters(t *testing.T) {
+	for _, tc := range []struct {
+		fields   string
+		rejected bool
+	}{
+		{`"temperature":-0.1`, true}, {`"top_p":1.1`, true}, {`"top_k":501`, true}, {`"temperature":0,"top_p":0`, true},
+		{`"top_k":0,"temperature":0`, false}, {`"top_p":1,"top_k":500`, false},
+		{`"chat_template_kwargs":{}`, true}, {`"max_tokens_to_sample":10`, true}, {`"tools":[{"type":"code_execution_20250522","name":"code_execution"}]`, true},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			raw := `{"model":"claude-sonnet-4-5-20250929","messages":[{"role":"user","content":"hello"}],"max_tokens":64,"stream":true,` + tc.fields + "}"
+			var request dto.ClaudeRequest
+			require.NoError(t, common.UnmarshalJsonStr(raw, &request))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(raw))
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			info := &relaycommon.RelayInfo{
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: request.Model},
+				Request:     &request, RelayFormat: types.RelayFormatClaude, IsStream: true,
+			}
+			info.ChannelSetting.ForceBedrockFormat = true
+			converted, err := (&Adaptor{}).ConvertClaudeRequest(c, info, &request)
+			if tc.rejected {
+				var apiErr *types.NewAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, 400, apiErr.StatusCode)
+				return
+			}
+			require.NoError(t, err)
+			data, err := common.Marshal(converted)
+			require.NoError(t, err)
+			assert.JSONEq(t, raw, string(data))
+		})
+	}
+}
+
+func TestBedrockMessagesWireProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		model         string
+		details, tier bool
+	}{
+		{"claude-haiku-4-5", true, false}, {"claude-sonnet-4-6", true, false}, {"claude-opus-5-5", false, true}, {"claude-sonnet-5-6", false, false},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			body := bedrockOverlayBody([]byte(`{"model":"` + tc.model + `","id":"msg_01a","content":[],"stop_reason":"end_turn","container":null,"usage":{"input_tokens":3,"output_tokens":7,"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5,"ephemeral_5m_input_tokens":0}}}`))
+			assert.Regexp(t, `^msg_bdrk_[a-z2-7]{51}[aq]$`, gjson.GetBytes(body, "id").String())
+			assert.False(t, gjson.GetBytes(body, "container").Exists())
+			assert.Equal(t, tc.details, gjson.GetBytes(body, "stop_details").Exists())
+			assert.Equal(t, tc.tier, gjson.GetBytes(body, "usage.service_tier").Exists())
+			assert.EqualValues(t, 5, gjson.GetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens").Int())
+			delta := bedrockOverlayStreamEvent(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":5,"ephemeral_5m_input_tokens":0}}}`, "message_delta", tc.model)
+			assert.EqualValues(t, 5, gjson.Get(delta, "usage.cache_creation.ephemeral_1h_input_tokens").Int())
+		})
+	}
+}
+func TestBedrockSamplingValidation(t *testing.T) {
+	for _, tc := range []struct{ model, params, want string }{
+		{"claude-opus-4-6", `"temperature":0,"top_p":1`, "cannot both"},
+		{"claude-sonnet-5-5", `"temperature":0,"top_p":1`, "cannot both"},
+		{"claude-haiku-5-5", `"temperature":0.5`, "deprecated"},
+		{"claude-opus-4-7", `"top_p":0.5`, "deprecated"},
+		{"claude-sonnet-5-6", `"tool_choice":{"type":"any"}`, "not supported"},
+		{"claude-sonnet-4-6", `"temperature":0`, ""}, {"claude-opus-5-5", `"temperature":1`, ""}, {"other", `"temperature":0.3`, ""},
+	} {
+		var req dto.ClaudeRequest
+		raw := `{"model":"` + tc.model + `",` + tc.params + `}`
+		require.NoError(t, common.UnmarshalJsonStr(raw, &req))
+		err := rejectBedrockIncompatibleParams(&req, []byte(raw))
+		if tc.want == "" {
+			assert.Nil(t, err, raw)
+			continue
+		}
+		require.NotNil(t, err, raw)
+		assert.Contains(t, err.Error(), tc.want, raw)
+	}
+}
+
+func TestBedrock56StreamFields(t *testing.T) {
+	start := bedrockOverlayStreamEvent(`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`, "content_block_start", "claude-opus-5-6")
+	assert.JSONEq(t, `{"citations":null,"index":0,"text":"","thinking":"","type":"text"}`, gjson.Get(start, "content_block").Raw)
+	assert.EqualValues(t, 1, gjson.Get(start, "index").Int())
+	delta := `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"abc"}}`
+	got := bedrockOverlayStreamEvent(delta, "content_block_delta", "claude-sonnet-5-6")
+	assert.JSONEq(t, `{"type":"input_json_delta","partial_json":"abc","text":"","thinking":"","signature":""}`, gjson.Get(got, "delta").Raw)
+	assert.Equal(t, delta, bedrockOverlayStreamEvent(delta, "content_block_delta", "claude-sonnet-5-5"))
 }

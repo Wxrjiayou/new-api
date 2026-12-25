@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -699,6 +700,128 @@ func TestClaudeHandlerEmptyResponse(t *testing.T) {
 			require.NotNil(t, usage)
 			assert.Equal(t, 100, usage.PromptTokens)
 			assert.NotEmpty(t, recorder.Body.String())
+		})
+	}
+}
+
+func TestBedrockStreamTerminalEvents(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 5
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const start = `data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":12,"output_tokens":1}}}` + "\n\n"
+	const delta = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3,"inference_geo":"us"}}` + "\n\n"
+	const stop = `data: {"type":"message_stop"}` + "\n\n"
+	for _, tc := range []struct{ name, body, exception string }{
+		{"complete", start + delta + stop, ""},
+		{"terminal stops processing", start + delta + stop + stop, ""},
+		{"abrupt EOF", start, "ModelStreamErrorException"},
+		{"bad input", start + `data: {"type":"error","error":{"type":"invalid_request_error","message":"bad parameter"}}` + "\n\n", "ValidationException"},
+		{"overload", start + `data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}` + "\n\n", "ServiceUnavailableException"},
+		{"malformed event", start + "data: {invalid\n\n", "ModelStreamErrorException"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-6"}}
+			info.ChannelSetting.ForceBedrockFormat = true
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "X-Codex-Turn-State": {"private"}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+			usage, apiErr := ClaudeStreamHandler(c, resp, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 12, usage.PromptTokens)
+			body := w.Body.String()
+			assert.Empty(t, w.Header().Get("X-Codex-Turn-State"))
+			assert.Empty(t, w.Header().Get("X-Amzn-Requestid"))
+			if tc.exception == "" {
+				assert.NotContains(t, body, "inference_geo")
+				assert.Equal(t, 1, strings.Count(body, "event: message_stop"))
+				assert.Contains(t, body, "amazon-bedrock-invocationMetrics")
+				assert.NotContains(t, body, "event: error")
+				return
+			}
+			assert.Equal(t, 1, strings.Count(body, "event: error"))
+			assert.NotContains(t, body, "event: message_stop")
+			assert.Contains(t, body, "InvokeModelWithResponseStream: operation error Bedrock Runtime: InvokeModelWithResponseStream,")
+			assert.Contains(t, body, tc.exception+": ")
+			assert.True(t, info.StreamStatus.ResponseFailed())
+		})
+	}
+}
+
+func TestBedrockStreamSignatureRoundTrip(t *testing.T) {
+	oldTimeout, enabled, save, load := constant.StreamingTimeout, common.RedisEnabled, sigAWSBSave, sigAWSBLoad
+	store := awsbTestStore{}
+	constant.StreamingTimeout, common.RedisEnabled, sigAWSBSave, sigAWSBLoad = 5, true, store.save, store.load
+	t.Cleanup(func() {
+		constant.StreamingTimeout, common.RedisEnabled, sigAWSBSave, sigAWSBLoad = oldTimeout, enabled, save, load
+	})
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-6", ChannelSetting: dto.ChannelSettings{ForceBedrockFormat: true}}}
+	body := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":12,"output_tokens":1}}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + awsbFixtureSonnet46[:11] + `"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + awsbFixtureSonnet46[11:] + `"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`,
+		`data: {"type":"message_stop"}`, ""}, "\n\n")
+	_, apiErr := ClaudeStreamHandler(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, info)
+	require.Nil(t, apiErr)
+	var sig strings.Builder
+	for line := range strings.SplitSeq(w.Body.String(), "\n") {
+		if data, ok := strings.CutPrefix(line, "data: "); ok {
+			sig.WriteString(gjson.Get(data, "delta.signature").String())
+		}
+	}
+	require.NotEmpty(t, sig.String())
+	require.NotEqual(t, awsbFixtureSonnet46, sig.String())
+	replay := []byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"` + sig.String() + `"}]}]}`)
+	restored, stats := RestoreAWSClaudeSignatureIDs(replay)
+	require.Equal(t, 1, stats.Restored)
+	assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+}
+
+func TestBedrockErrorsBeforeOutput(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 5
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const invalid = `{"type":"error","error":{"type":"invalid_request_error","message":"bad parameter"}}`
+	for _, tc := range []struct {
+		name      string
+		stream    bool
+		body      string
+		status    int
+		exception string
+	}{
+		{"ordinary validation", false, invalid, 400, "ValidationException"},
+		{"stream validation", true, "data: " + invalid + "\n\n", 400, "ValidationException"},
+		{"JSON validation before SSE", true, " \n" + strings.Replace(invalid, ",", ",\n", 1), 400, "ValidationException"},
+		{"JSON overload before SSE", true, `{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`, 503, "ServiceUnavailableException"},
+		{"malformed response", false, "{", 424, "ModelErrorException"},
+		{"empty stream", true, "", 424, "ModelStreamErrorException"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, RelayFormat: types.RelayFormatClaude, IsStream: tc.stream}
+			info.ChannelSetting.ForceBedrockFormat = true
+			resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}
+			if strings.HasPrefix(strings.TrimSpace(tc.body), "{") {
+				resp.Header.Set("Content-Type", "application/json; charset=utf-8")
+			}
+			_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+			require.NotNil(t, apiErr)
+			assert.Empty(t, w.Body.String())
+			for _, name := range []string{"X-Amzn-Requestid", "Transfer-Encoding", "X-Accel-Buffering", "Content-Type"} {
+				assert.Empty(t, w.Header().Get(name), name)
+			}
+			got := service.NormalizeUpstreamError(c, info, apiErr)
+			assert.Equal(t, tc.status, got.StatusCode)
+			assert.Contains(t, got.ToClaudeError().Message, tc.exception+": ")
 		})
 	}
 }
