@@ -1029,11 +1029,13 @@ func (info *RelayInfo) HasSendResponse() bool {
 }
 
 type OriginTaskRef struct {
-	TaskID         string
-	UpstreamTaskID string
-	Action         string
-	Status         string
-	Data           []byte
+	TaskID                string
+	UpstreamTaskID        string
+	Action                string
+	Status                string
+	Data                  []byte
+	VideoInput            string
+	LegacyVideoInputRatio float64
 }
 
 type TaskRelayInfo struct {

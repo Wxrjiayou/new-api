@@ -1930,13 +1930,19 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 					data = nil
 				}
 			}
-			originTasks = append(originTasks, map[string]any{
+			origin := map[string]any{
 				"taskId":         ref.TaskID,
 				"upstreamTaskId": ref.UpstreamTaskID,
 				"action":         ref.Action,
 				"status":         ref.Status,
 				"data":           data,
-			})
+			}
+			if ref.VideoInput != "" {
+				origin["videoInput"] = ref.VideoInput
+			} else if ref.LegacyVideoInputRatio > 0 {
+				origin["legacyVideoInputRatio"] = ref.LegacyVideoInputRatio
+			}
+			originTasks = append(originTasks, origin)
 		}
 		ctx["originTasks"] = originTasks
 	}

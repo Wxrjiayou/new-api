@@ -10,13 +10,13 @@ const VIDEO_MODELS = {
   "doubao-seedance-1-0-lite-t2v": { resolutions: ["480p", "720p", "1080p"], maxDuration: 12 },
   "doubao-seedance-1-0-lite-i2v": { resolutions: ["480p", "720p", "1080p"], maxDuration: 12 },
   "doubao-seedance-1-5-pro-251215": { resolutions: ["480p", "720p", "1080p"], maxDuration: 12, audio: true },
-  "doubao-seedance-2-0-260128": { resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-0-fast-260128": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
-  "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-5-flash-261115": { resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
-  "doubao-seedance-2-6": { resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true, strictResolution: true },
-  "doubao-seedance-2-6-flash": { resolutions: ["720p", "1080p"], maxDuration: 30, videoInput: true, strictResolution: true },
+  "doubao-seedance-2-0-260128": { defaultResolution: "720p", resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 15, videoInput: true },
+  "doubao-seedance-2-0-fast-260128": { defaultResolution: "720p", resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
+  "doubao-seedance-2-0-mini-260615": { defaultResolution: "720p", resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
+  "doubao-seedance-2-5-260628": { defaultResolution: "720p", resolutions: ["480p", "720p", "1080p", "4k"], maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-5-flash-261115": { defaultResolution: "720p", resolutions: ["480p", "720p"], maxDuration: 30, videoInput: true },
+  "doubao-seedance-2-6": { defaultResolution: "720p", resolutions: ["720p", "1080p", "4k"], maxDuration: 30, videoInput: true, strictResolution: true },
+  "doubao-seedance-2-6-flash": { defaultResolution: "720p", resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true, strictResolution: true },
 };
 // Every Ark resolution tier; an endpoint ID reached through channel mapping
 // without a declared profile keeps them all and the longest Seedance duration.
@@ -349,7 +349,7 @@ export const meta = {
     en: "Doubao Seedance video, Seedream images and asset library forwarding",
     zh: "豆包 Seedance 视频生成、Seedream 图片生成与素材库转发",
   },
-  version: "1.7.0",
+  version: "1.7.3",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(IMAGE_MODELS)),
@@ -420,22 +420,18 @@ function draftTaskIds(content) {
   return ids;
 }
 
+function draftOrigin(originTasks, publicId) {
+  return Array.isArray(originTasks) && originTasks.find((task) => task && task.taskId === publicId);
+}
+
 function rewriteDraftTaskContent(content, originTasks) {
   if (!Array.isArray(content)) return content;
   return content.map(function (item) {
     if (!item || typeof item !== "object" || Array.isArray(item) || item.type !== "draft_task") return item;
     const draft = item.draft_task;
     if (!draft || typeof draft !== "object" || Array.isArray(draft) || !trimmed(draft.id)) return item;
-    const publicId = trimmed(draft.id);
-    let upstream = "";
-    if (Array.isArray(originTasks)) {
-      for (const task of originTasks) {
-        if (task && task.taskId === publicId) {
-          upstream = trimmed(task.upstreamTaskId);
-          break;
-        }
-      }
-    }
+    const origin = draftOrigin(originTasks, trimmed(draft.id));
+    const upstream = origin && trimmed(origin.upstreamTaskId);
     if (!upstream) throw new Error("origin task is unavailable");
     return Object.assign({}, item, { draft_task: Object.assign({}, draft, { id: upstream }) });
   });
@@ -503,8 +499,7 @@ function estimateTokens(seconds, resolution) {
   return (seconds * dims[0] * dims[1] * 24) / 1024;
 }
 
-function videoInputRatio(model, resolution, content) {
-  const video = hasVideo(content);
+function videoInputRatio(model, resolution, video) {
   const res = trimmed(resolution).toLowerCase();
   // Legacy ratios are relative to the no-video 720p rate. Task expressions
   // price each combination independently.
@@ -514,6 +509,7 @@ function videoInputRatio(model, resolution, content) {
     return video ? 42 / 70 : 1;
   }
   if (model === "doubao-seedance-2-6-flash") {
+    if (res === "480p") return video ? 19 / 28 : 31 / 28;
     if (res === "1080p") return video ? 15 / 28 : 25 / 28;
     return video ? 17 / 28 : 1;
   }
@@ -1014,9 +1010,20 @@ export function extractUsage(ctx) {
   const metadata = req.vendorBody || req.metadata || {};
   const requestedResolution = videoResolution(ctx);
   const profile = videoProfile(ctx);
+  const model = videoModel(ctx);
+  const drafts = model === "doubao-seedance-2-5-260628" ? draftTaskIds(metadata.content) : [];
+  // A draft's output URL is not a reference input. Only inherit the input
+  // category; the final video has its own resolution and token usage.
+  const video = hasVideo(metadata.content) || drafts.some((id) => {
+    const origin = draftOrigin(ctx.originTasks, id);
+    if (!origin) return false;
+    if (origin.videoInput) return origin.videoInput === "video";
+    return origin.legacyVideoInputRatio === videoInputRatio(model, "480p", true);
+  });
   if (ctx.usagePurpose === "billing_ratios") {
-    const model = profile.strictResolution ? videoModel(ctx) : ctx.upstreamModel || ctx.model;
-    const ratio = videoInputRatio(model, profile.strictResolution ? requestedResolution : metadata.resolution, metadata.content);
+    const useProfile = profile.strictResolution || drafts.length > 0;
+    const ratioModel = useProfile ? model : ctx.upstreamModel || ctx.model;
+    const ratio = videoInputRatio(ratioModel, useProfile ? requestedResolution : metadata.resolution, video);
     return ratio === 1 ? null : { video_input_ratio: ratio };
   }
   // A missing duration or -1 (the model picks the length; Seedance 2.5
@@ -1031,13 +1038,13 @@ export function extractUsage(ctx) {
   }
   if (seconds <= 0) seconds = 5;
   seconds = Math.min(seconds, 3600);
-  // Reserve up to 1080p when Ark selects the resolution.
-  const resolution = requestedResolution || (profile.resolutions.includes("1080p") ? "1080p" : profile.resolutions[profile.resolutions.length - 1]);
+  // Use the Ark default for Seedance 2.x; keep the 1080p reserve for older and unmapped models.
+  const resolution = requestedResolution || profile.defaultResolution || "1080p";
   const facts = { tokens: estimateTokens(seconds, resolution), resolution: resolution };
   // Every model reports video_input, including those whose profile omits it:
   // expressions saved when all Seedance models declared the field then keep
   // matching their no-video tier.
-  facts.video_input = hasVideo(metadata.content) ? "video" : "none";
+  facts.video_input = video ? "video" : "none";
   if (profile.audio) facts.generate_audio = metadata.generate_audio !== false;
   return facts;
 }
@@ -1317,6 +1324,18 @@ const legacyRenderers = {
   },
 };
 
+function openAIVideoIntent(requestBody) {
+  const intent = {
+    kind: "submit",
+    model: requestBody.model,
+    action: requestBody.input_reference || requestBody.image ? "image_to_video" : "text_to_video",
+    requestBody: requestBody,
+  };
+  const originTaskIds = draftTaskIds(requestBody.metadata && requestBody.metadata.content);
+  if (originTaskIds.length) intent.originTaskIds = originTaskIds;
+  return intent;
+}
+
 protocols.openai_video = {
   decodeRequest: function (ctx) {
     if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
@@ -1331,12 +1350,7 @@ protocols.openai_video = {
       delete requestBody.vendorBody;
       // buildSubmitRequest reads seconds; duration is accepted as its alias.
       if (seconds !== undefined) requestBody.seconds = seconds;
-      return {
-        kind: "submit",
-        model: ctx.model,
-        action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
-        requestBody: requestBody,
-      };
+      return openAIVideoIntent(requestBody);
     }
     const first = function (name) {
       const values = (ctx.body.fields || {})[name] || [];
@@ -1366,12 +1380,7 @@ protocols.openai_video = {
       throw new Error("seconds must be -1 or between 1 and 3600");
     // vendorBody carries a native request's own body; clients of this protocol cannot set it.
     delete req.vendorBody;
-    return {
-      kind: "submit",
-      model: ctx.model,
-      action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
-      requestBody: Object.assign({}, req, { model: ctx.model }),
-    };
+    return openAIVideoIntent(Object.assign({}, req, { model: ctx.model }));
   },
   render: function (ctx, task) {
     return legacyRenderers.openai_video(task);

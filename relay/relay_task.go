@@ -165,13 +165,25 @@ func ApplyChannelPin(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError
 			if task == nil {
 				continue
 			}
-			refs = append(refs, relaycommon.OriginTaskRef{
+			ref := relaycommon.OriginTaskRef{
 				TaskID:         task.TaskID,
 				UpstreamTaskID: task.GetUpstreamTaskID(),
 				Action:         task.Action,
 				Status:         string(task.Status),
 				Data:           append([]byte(nil), task.Data...),
-			})
+			}
+			// Only carry the input classification or its legacy multiplier, never the pricing snapshot.
+			if billing := task.PrivateData.BillingContext; billing != nil {
+				if snapshot := billing.TieredSnapshot; snapshot != nil {
+					input, _ := snapshot.UsageFacts["video_input"].(string)
+					if input == "video" || input == "none" {
+						ref.VideoInput = input
+					}
+				} else {
+					ref.LegacyVideoInputRatio = billing.OtherRatios["video_input_ratio"]
+				}
+			}
+			refs = append(refs, ref)
 		}
 		info.OriginTasks = refs
 	}
