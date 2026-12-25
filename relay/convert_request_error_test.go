@@ -3,6 +3,7 @@ package relay
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,9 +23,12 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type imageReservation struct {
@@ -419,6 +423,130 @@ func TestImageHelperLocalFailuresAreRequestErrors(t *testing.T) {
 			assert.False(t, types.IsChannelError(apiErr))
 			assert.True(t, types.IsSkipRetryError(apiErr), "the same request fails the same way on every channel")
 			assert.Equal(t, "local", service.RelayErrorSource(apiErr))
+		})
+	}
+}
+
+func TestBedrockSignatureLookupUnavailable(t *testing.T) {
+	service.InitHttpClient()
+	cache := miniredis.RunT(t)
+	cache.SetError("ERR unavailable")
+	oldRedis, enabled := common.RDB, common.RedisEnabled
+	common.RDB = redis.NewClient(&redis.Options{Addr: cache.Addr()})
+	common.RedisEnabled = true
+	t.Cleanup(func() {
+		_ = common.RDB.Close()
+		common.RDB, common.RedisEnabled = oldRedis, enabled
+	})
+	contacted := make(chan struct{}, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted <- struct{}{}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer upstream.Close()
+	const body = `{"model":"claude-sonnet-4-6","stream":true,"max_tokens":42,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"fixture-signature"}]},{"role":"user","content":"continue"}]}`
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	defer common.CleanupBodyStorage(c)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-sonnet-4-6")
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ForceBedrockFormat: true, AWSBClaudeSignature: true})
+	request, err := helper.GetAndValidateClaudeRequest(c)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, OriginModelName: request.Model, Request: request, RequestURLPath: c.Request.URL.Path, IsStream: true}
+	failure := ClaudeHelper(c, info)
+	require.NotNil(t, failure)
+	assert.Empty(t, contacted, "do not relay an unresolved thinking signature")
+	client := service.NormalizeUpstreamError(c, info, failure)
+	assert.Equal(t, http.StatusServiceUnavailable, client.StatusCode)
+	assert.Contains(t, client.ToClaudeError().Message, "ServiceUnavailableException")
+	assert.NotEmpty(t, service.UpstreamErrorRetryAfter(c, client))
+
+	// Global passthrough bypasses the per-channel configuration check.
+	settings := model_setting.GetGlobalSettings()
+	oldPass := settings.PassThroughRequestEnabled
+	settings.PassThroughRequestEnabled = true
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = oldPass })
+	cache.SetError("")
+	failure = ClaudeHelper(c, info)
+	require.NotNil(t, failure)
+	assert.Equal(t, http.StatusServiceUnavailable, failure.StatusCode)
+	assert.Empty(t, contacted, "incompatible passthrough must not send gateway signatures")
+}
+
+// Check the HTTP boundary of a follow-up turn. No real provider credentials,
+// signatures or billing state are needed for a rejected upstream request.
+func TestBedrockMessagesFollowUp(t *testing.T) {
+	service.InitHttpClient()
+	cache := miniredis.RunT(t)
+	oldRedis, enabled := common.RDB, common.RedisEnabled
+	common.RDB = redis.NewClient(&redis.Options{Addr: cache.Addr()})
+	common.RedisEnabled = true
+	t.Cleanup(func() {
+		_ = common.RDB.Close()
+		common.RDB, common.RedisEnabled = oldRedis, enabled
+	})
+	for _, tc := range []struct {
+		name      string
+		stream    bool
+		status    int
+		operation string
+	}{
+		{"ordinary HTTP error", false, 400, "InvokeModel"},
+		{"stream HTTP error", true, 400, "InvokeModelWithResponseStream"},
+		{"stream JSON error", true, 200, "InvokeModelWithResponseStream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received := make(chan []byte, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/v1/messages", r.URL.Path)
+				assert.Equal(t, "2023-06-01", r.Header.Get("Anthropic-Version"))
+				data, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				received <- data
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Request-Id", "upstream-only")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"invalid argument"}}`)
+			}))
+			defer upstream.Close()
+			body := fmt.Sprintf(`{"model":"claude-sonnet-4-6","stream":%t,"max_tokens":8192,"messages":[
+    {"role":"user","content":"weather"},
+    {"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"opaque-upstream-value"},{"type":"tool_use","id":"toolu_bdrk_01Test","name":"weather","input":{}}]},
+    {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bdrk_01Test","content":"Sunny"}]}]}`, tc.stream)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			defer common.CleanupBodyStorage(c)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-sonnet-4-6")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ForceBedrockFormat: true, AWSBClaudeSignature: true, NormalizeClaudeTools: true})
+			request, err := helper.GetAndValidateClaudeRequest(c)
+			require.NoError(t, err)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, OriginModelName: request.Model, Request: request, RequestURLPath: c.Request.URL.Path, IsStream: tc.stream}
+			failure := ClaudeHelper(c, info)
+			require.NotNil(t, failure)
+			require.Len(t, received, 1)
+			sent := <-received
+			assert.Equal(t, "opaque-upstream-value", gjson.GetBytes(sent, "messages.1.content.0.signature").String())
+			assert.Equal(t, "toolu_01Test", gjson.GetBytes(sent, "messages.1.content.1.id").String())
+			assert.Equal(t, "toolu_01Test", gjson.GetBytes(sent, "messages.2.content.0.tool_use_id").String())
+			assert.Equal(t, tc.stream, gjson.GetBytes(sent, "stream").Bool())
+			assert.Equal(t, int64(8192), gjson.GetBytes(sent, "max_tokens").Int())
+			assert.False(t, c.Writer.Written())
+			for _, key := range []string{"Request-Id", "Transfer-Encoding", "X-Accel-Buffering", "Content-Type", "X-Amzn-Requestid"} {
+				assert.Empty(t, w.Header().Get(key), key)
+			}
+			client := service.NormalizeUpstreamError(c, info, failure)
+			require.Equal(t, http.StatusBadRequest, client.StatusCode)
+			detail := client.ToClaudeError()
+			assert.Equal(t, "<nil>", detail.Type)
+			assert.Contains(t, detail.Message, tc.operation+": operation error Bedrock Runtime: "+tc.operation+",")
+			assert.Contains(t, detail.Message, "ValidationException: invalid argument")
 		})
 	}
 }

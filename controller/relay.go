@@ -31,6 +31,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 )
 
 func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
@@ -92,6 +93,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	var relayInfo *relaycommon.RelayInfo
+	var bedrockValidationStream bool
 	var ingressRecord []relaycommon.RequestPluginRecord
 	// Registered first so that it runs last: the request plugins' report
 	// hooks receive the request once the client has the whole response and
@@ -112,7 +114,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
-				c.Header("Content-Type", "application/json; charset=utf-8")
+				// Stream validation failures carry a JSON body under the requested
+				// stream media type. Set this only at the final write, after retries.
+				if bedrockValidationStream && newAPIError.StatusCode == http.StatusBadRequest {
+					c.Header("Content-Type", "text/event-stream")
+					c.Header("Cache-Control", "no-cache")
+				} else {
+					c.Header("Content-Type", "application/json; charset=utf-8")
+				}
 				if retryAfter := service.UpstreamErrorRetryAfter(c, newAPIError); retryAfter != "" {
 					c.Header("Retry-After", retryAfter)
 				}
@@ -148,11 +157,29 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	channelSettings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	bedrockMessages := relayFormat == types.RelayFormatClaude && channelSettings.ForceBedrockFormat
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly
 		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+		} else if bedrockMessages {
+			// Validation runs before RelayInfo exists. Use the stored request only
+			// to select the operation, never to relax the shared token limits.
+			stream := false
+			if storage, readErr := common.GetBodyStorage(c); readErr == nil {
+				if raw, readErr := storage.Bytes(); readErr == nil {
+					stream = gjson.GetBytes(raw, "stream").Type == gjson.True
+				}
+			}
+			message := err.Error()
+			if message == "max_tokens: Input should be greater than or equal to 1" || message == "max_tokens: Field required" {
+				message = "max_tokens must be a positive integer"
+			}
+			invalid := types.WithClaudeError(types.ClaudeError{Type: "invalid_request_error", Message: message}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			bedrockValidationStream = stream
+			newAPIError = service.FormatBedrockError(invalid, stream)
 		} else {
 			newAPIError = types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithStatusCode(http.StatusBadRequest), types.ErrOptionWithSkipRetry())
 		}
@@ -181,7 +208,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	generalSettings := operation_setting.GetGeneralSetting()
-	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
+	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled && !bedrockMessages {
 		stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 		defer stopKeepAlive()
 	}
@@ -255,6 +282,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		newAPIError = service.NormalizeUpstreamError(c, relayInfo, newAPIError)
+		bedrockValidationStream = relayFormat == types.RelayFormatClaude && relayInfo.IsStream && relayInfo.ChannelMeta != nil && relayInfo.ChannelSetting.ForceBedrockFormat
 		relayInfo.LastError = newAPIError
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())

@@ -66,7 +66,7 @@ func signatureProfile(info *relaycommon.RelayInfo) sigProfile {
 	switch {
 	case info.ChannelSetting.OfficialClaudeSignature:
 		return sigProfileOfficial
-	case info.ChannelSetting.AWSBClaudeSignature:
+	case info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.ForceBedrockFormat:
 		return sigProfileAWSB
 	default:
 		return sigProfileNone

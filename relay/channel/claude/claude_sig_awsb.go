@@ -284,46 +284,19 @@ func parseHeader(data []byte, parts *signatureParts) bool {
 	return true
 }
 
-// bedrockModelEntry pins one model's issued header shape. Every value comes
-// from the reference captures in awsb-claude-response-signatures.md; the
-// per-model field 5 and field 14 bytes were stable across the two captured
-// rounds of each model, so they are held as constants here.
+// Full Bedrock envelopes use the served model's wire name. Only the 5-series
+// entries with long headers carry the two extension containers.
 type bedrockModelEntry struct {
-	// wireF6 is the model name text placed in header field 6.
-	wireF6 string
-	// headerF7 is the value of header field 7.
-	headerF7 uint64
-	// outerF1 is emitted at the top level when outerF1 is true.
-	outerF1    uint64
-	hasOuterF1 bool
-	// headerF5 is the stable 64-byte header field 5.
-	headerF5 []byte
-	// field14 is emitted for the models whose observed header carries it,
-	// along with field 17 and field 22.
-	field14 []byte
-	// field15 is emitted for the models whose observed header carries it.
-	field15 string
-	// trailingF24 and trailingF27 are emitted only by the 5-series entries
-	// whose observed headers carry both containers.
-	trailingF24 []byte
-	trailingF27 []byte
+	wireF6                   string
+	headerF7                 uint64
+	outerF1                  uint64
+	hasOuterF1               bool
+	trailingF24, trailingF27 []byte
 }
 
 var (
-	uprofConst      = "uprof_011ChQg2XzHwDwNzWK3JN7S2"
-	f14Haiku, _     = hexBytes("3dab43ccb51bf2af0435a7b22e2b81a8")
-	f14Opus46, _    = hexBytes("0c73d7bfa6533e3b0f0e0ecc720d478f")
-	f14Sonnet46, _  = hexBytes("3506aa884c83dd7b0308aace5f32ffef")
-	f24Series, _    = hexBytes("080410001a0ca8868e19d61651e59050101d200132041271cf253a043833238a42043833238a4a043833238a50005a04ecee8d55600268017000")
-	f27Series, _    = hexBytes("0a167072656669785f6265666f72655f626c6f636b5f76311220aa7eb250dc2404779b33c89a4783f714abd11a132ca65e81953b2ce8a559af6822003220c2c013c86a9c92e22f966f3d8617768f8b7a44c902adcc097bfa1e098afb4e1f4809")
-	f5Haiku45, _    = hexBytes("e8417ed68ce0aae8dd9bd92e1311a41e3b0dbc4b831b2cb02af8d5d5541efd22b35499ca785b525104dbd38e89c1324aafc076ac40416b6563d0da670543a9aa")
-	f5HaikuDated, _ = hexBytes("cc51758485373ef648b1815f2918384c47cd58c3bf7bd869bc4bf9e8b438a41c1cd0be0ce6508b1a14f84a1e75103786b5a3697b2591331c3e7589f7626121c8")
-	f5Opus46, _     = hexBytes("87b9a48ca8b8a94686191ebfe3fec12dc16aac97989e7b36660d7680ae5da9edc157d9eca005b956301c3dcdbbda7565ce95b5d927dd9d7d130dbbcb40181787")
-	f5Sonnet46, _   = hexBytes("24c6d262aa3df3f493e510206e034dc92bf4644bd1adbca2109f3241dd4305a6a5f34fef767186fd1e3089257e76d24d5768a84f5f6efad3e90f683233f94a7b")
-	f5Opus47, _     = hexBytes("20ad337d876c0cf8d45411819e7044779c1eb7896ea2d6d36f0fa0848a002c85085d636733f5d87335e2d7312b4b92e3c7cf5e7f3066c736e6bf476f555dff01")
-	f5Opus48, _     = hexBytes("28cb306d59a36beeaebe26cf4a5b80fd4838557e82cc312cfd4d45731433b101e7afd082b54ea79cf1b1c47a605fdd0e2a2dcad028cb8cf53a7f55695b7aba0c")
-	f5Opus5, _      = hexBytes("9c803717e097b02396da82dab04baebc5973927bff8f21dfb126f95430d6365914feea6de639d406a3e26b0badb8ddfacb2daf4b7d1fe64e5bd009347a582e68")
-	f5Sonnet5, _    = hexBytes("881458d9a9c0eaefe3c65fefb3e1b1a0ddac98ecc983c398f46d331df888e94ebd41d2962d70e293c8f79cc4778eb42f40d0a49d42a63f29a9dd6deb436a0cd5")
+	f24Series, _ = hexBytes("080410001a0ca8868e19d61651e59050101d200132041271cf253a043833238a42043833238a4a043833238a50005a04ecee8d55600268017000")
+	f27Series, _ = hexBytes("0a167072656669785f6265666f72655f626c6f636b5f76311220aa7eb250dc2404779b33c89a4783f714abd11a132ca65e81953b2ce8a559af6822003220c2c013c86a9c92e22f966f3d8617768f8b7a44c902adcc097bfa1e098afb4e1f4809")
 )
 
 func hexBytes(s string) ([]byte, error) {
@@ -360,14 +333,14 @@ func hexNibble(c byte) (byte, bool) {
 }
 
 var bedrockModelTable = map[string]bedrockModelEntry{
-	"claude-haiku-4-5":          {wireF6: "claude-haiku-4-5-20251001", headerF7: 0, headerF5: f5Haiku45, field14: f14Haiku},
-	"claude-haiku-4-5-20251001": {wireF6: "claude-haiku-4-5-20251001", headerF7: 0, headerF5: f5HaikuDated, field14: f14Haiku},
-	"claude-opus-4-6":           {wireF6: "claude-opus-4-6", headerF7: 0, headerF5: f5Opus46, field14: f14Opus46},
-	"claude-sonnet-4-6":         {wireF6: "claude-sonnet-4-6", headerF7: 0, headerF5: f5Sonnet46, field14: f14Sonnet46},
-	"claude-opus-4-7":           {wireF6: "claude-opus-4-7", headerF7: 0, headerF5: f5Opus47, field15: uprofConst},
-	"claude-opus-4-8":           {wireF6: "claude-quince", headerF7: 0, headerF5: f5Opus48, field15: uprofConst},
-	"claude-opus-5":             {wireF6: "claude-honey", headerF7: 1, headerF5: f5Opus5, field15: uprofConst, outerF1: 2, hasOuterF1: true, trailingF24: f24Series, trailingF27: f27Series},
-	"claude-sonnet-5":           {wireF6: "claude-saffron", headerF7: 0, headerF5: f5Sonnet5, field15: uprofConst, trailingF24: f24Series, trailingF27: f27Series},
+	"claude-haiku-4-5":          {wireF6: "claude-haiku-4-5-20251001", headerF7: 0},
+	"claude-haiku-4-5-20251001": {wireF6: "claude-haiku-4-5-20251001", headerF7: 0},
+	"claude-opus-4-6":           {wireF6: "claude-opus-4-6", headerF7: 0},
+	"claude-sonnet-4-6":         {wireF6: "claude-sonnet-4-6", headerF7: 0},
+	"claude-opus-4-7":           {wireF6: "claude-opus-4-7", headerF7: 0},
+	"claude-opus-4-8":           {wireF6: "claude-quince", headerF7: 0},
+	"claude-opus-5":             {wireF6: "claude-honey", headerF7: 1, outerF1: 2, hasOuterF1: true, trailingF24: f24Series, trailingF27: f27Series},
+	"claude-sonnet-5":           {wireF6: "claude-saffron", headerF7: 0, trailingF24: f24Series, trailingF27: f27Series},
 }
 
 func appendVarint(dst []byte, v uint64) []byte {
@@ -446,26 +419,17 @@ func buildBedrockHeader(entry bedrockModelEntry, timestamp int64) ([]byte, bool)
 		return nil, false
 	}
 	var header []byte
-	header = appendInt(header, 1, 20)
+	header = appendInt(header, 1, 36)
 	header = appendInt(header, 2, 1)
 	header = appendInt(header, 3, 2)
-	header = appendLenDelim(header, 5, entry.headerF5)
+	header = appendLenDelim(header, 5, randBytes(headerF5Length))
 	header = appendString(header, 6, entry.wireF6)
 	header = appendInt(header, 7, entry.headerF7)
 	header = appendString(header, 8, "thinking")
 	header = appendString(header, 11, id)
-	if entry.field14 != nil {
-		header = appendLenDelim(header, 14, entry.field14)
-	}
-	if entry.field15 != "" {
-		header = appendString(header, 15, entry.field15)
-	}
-	if entry.field14 != nil {
-		header = appendInt(header, 17, 1)
-	}
 	header = appendInt(header, 21, uint64(timestamp))
-	if entry.field14 != nil {
-		header = appendInt(header, 22, 2)
+	if entry.wireF6 == "claude-sonnet-4-6" || entry.wireF6 == "claude-opus-4-6" {
+		header = appendInt(header, 28, 1)
 	}
 	if entry.trailingF24 != nil {
 		header = appendLenDelim(header, 24, entry.trailingF24)
@@ -524,7 +488,25 @@ func issueSignature(sig, model string, now time.Time, bindDigest []byte) (string
 		header = buildBedrockCompactHeader(f7)
 		outerF1, hasOuterF1 = officialCompactOuterF1, true
 	} else {
-		entry, found := bedrockModelTable[parts.headerF6]
+		// The response can already carry the internal wire name (e.g. claude-honey).
+		// Prefer the channel's model, falling back to the original header for aliases.
+		entry, found := bedrockModelTable[model]
+		if !found {
+			entry, found = bedrockModelTable[parts.headerF6]
+		}
+		if !found {
+			switch parts.headerF6 {
+			case "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929":
+				entry, found = bedrockModelEntry{wireF6: parts.headerF6}, true
+			default:
+				for _, candidate := range bedrockModelTable {
+					if candidate.wireF6 == parts.headerF6 {
+						entry, found = candidate, true
+						break
+					}
+				}
+			}
+		}
 		if !found {
 			return "", false
 		}
@@ -631,6 +613,7 @@ type SigRestoreStats struct {
 	Passthrough     int
 	RejectedPath    string
 	RejectedIsBound bool
+	LookupFailed    bool // The cache was unavailable, not a confirmed miss.
 }
 
 // Seen reports whether the request carried any replayed thinking signature.
@@ -683,6 +666,7 @@ func restoreClaudeBodySignatureIDs(data []byte) ([]byte, SigRestoreStats) {
 	}
 	originals, err := sigAWSBLoad(keys)
 	if err != nil {
+		stats.LookupFailed = true
 		stats.Passthrough = len(signatures)
 		return data, stats
 	}

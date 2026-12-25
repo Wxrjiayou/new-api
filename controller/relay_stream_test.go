@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -322,4 +323,32 @@ func TestStreamKeepAliveCancellation(t *testing.T) {
 	_, err := c.Writer.WriteString("data: done\n\n")
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(recorder.Body.String(), "data: done\n\n"))
+}
+
+func TestBedrockMessagesValidationBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct{ body, operation string }{
+		{`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hey"}]}`, "InvokeModel"},
+		{`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hey"}],"stream":true,"max_tokens":0}`, "InvokeModelWithResponseStream"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ForceBedrockFormat: true})
+		Relay(c, types.RelayFormatClaude)
+		common.CleanupBodyStorage(c)
+		require.Equal(t, 400, w.Code)
+		var response struct{ Error types.ClaudeError }
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		if tc.operation == "InvokeModelWithResponseStream" {
+			assert.Equal(t, "text/event-stream", w.Result().Header.Get("Content-Type"))
+			assert.Equal(t, "no-cache", w.Result().Header.Get("Cache-Control"))
+		} else {
+			assert.Equal(t, "application/json; charset=utf-8", w.Result().Header.Get("Content-Type"))
+		}
+		assert.Equal(t, "<nil>", response.Error.Type)
+		assert.Contains(t, response.Error.Message, tc.operation+": operation error Bedrock Runtime: "+tc.operation+",")
+		assert.Contains(t, response.Error.Message, "ValidationException: ")
+		assert.Contains(t, response.Error.Message, "max_tokens must be a positive integer")
+	}
 }
