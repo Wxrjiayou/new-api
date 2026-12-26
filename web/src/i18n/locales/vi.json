@@ -2,6 +2,9 @@
   "translation": {
     "Normalize Claude Tools": "Chuẩn hóa công cụ Claude",
     "Force Bedrock Format": "Buộc định dạng Bedrock",
+    "Force Bedrock Format keeps this option on. Turn it off to restore your preference.": "Chế độ bắt buộc dùng định dạng Bedrock bật và khóa tùy chọn này. Tắt chế độ đó để khôi phục thiết lập trước đây.",
+    "Official API signature alignment conflicts with Bedrock signature alignment. Choose one before saving.": "Không thể đồng thời dùng định dạng chữ ký của API chính thức và Bedrock. Hãy chọn một định dạng trước khi lưu.",
+    "Signature alignment requires request body conversion. Disable Pass Through Body or turn off signature alignment before saving.": "Cần chuyển đổi nội dung yêu cầu để điều chỉnh chữ ký. Hãy tắt tính năng chuyển tiếp nguyên nội dung yêu cầu hoặc điều chỉnh chữ ký trước khi lưu.",
     "Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)": "Từ chối các công cụ phía máy chủ không được Bedrock hỗ trợ (web_search, code_execution, v.v.)",
     "Rewrite responses to match AWS Bedrock format (ID prefixes, error format, field style)": "Viết lại phản hồi theo định dạng AWS Bedrock (tiền tố ID, định dạng lỗi, kiểu trường)",
     "360": "360",

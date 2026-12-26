@@ -2,6 +2,9 @@
   "translation": {
     "Normalize Claude Tools": "Normaliser les outils Claude",
     "Force Bedrock Format": "Forcer le format Bedrock",
+    "Force Bedrock Format keeps this option on. Turn it off to restore your preference.": "L’option « Forcer le format Bedrock » active et verrouille ce réglage. Désactivez-la pour rétablir votre préférence.",
+    "Official API signature alignment conflicts with Bedrock signature alignment. Choose one before saving.": "Les signatures de l’API officielle et celles de Bedrock sont incompatibles. Choisissez un seul format avant d’enregistrer.",
+    "Signature alignment requires request body conversion. Disable Pass Through Body or turn off signature alignment before saving.": "L’alignement des signatures nécessite de convertir le corps de la requête. Désactivez sa transmission directe ou l’alignement des signatures avant d’enregistrer.",
     "Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)": "Rejeter les outils côté serveur non pris en charge par Bedrock (web_search, code_execution, etc.)",
     "Rewrite responses to match AWS Bedrock format (ID prefixes, error format, field style)": "Réécrire les réponses au format AWS Bedrock (préfixes d'ID, format d'erreur, style des champs)",
     "360": "360",

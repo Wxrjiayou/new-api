@@ -426,35 +426,42 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	collectSignature := bedrock && signatureProfile(info) == sigProfileAWSB
 	var pending string
 	var signature strings.Builder
+	var thinkingBlock bool
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		event := gjson.Get(data, "type").String()
-		if collectSignature {
+		if collectSignature && event != "error" {
 			if event == "ping" {
 				return
 			}
-			isSignature := event == "content_block_delta" && gjson.Get(data, "delta.type").String() == "signature_delta" && gjson.Valid(data)
-			if pending != "" && (!isSignature || gjson.Get(data, "index").Int() != gjson.Get(pending, "index").Int()) {
-				err = HandleStreamResponseData(c, info, claudeInfo, setStr(pending, "delta.signature", signature.String()))
-				pending = ""
-				signature.Reset()
+			isSignature := event == "content_block_delta" && gjson.Get(data, "delta.type").String() == "signature_delta"
+			if pending != "" || isSignature {
+				index := gjson.Get(data, "index")
+				valid := thinkingBlock && openBlock >= 0 && index.Type == gjson.Number && index.Float() == float64(openBlock) && gjson.Valid(data)
+				switch {
+				case valid && isSignature:
+					part := gjson.Get(data, "delta.signature")
+					// Bound the aggregate even when every fragment fits the scanner.
+					if part.Type != gjson.String || signature.Len()+len(part.Str) > 1<<20 {
+						err = types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Invalid signature stream"}, http.StatusFailedDependency)
+						sr.Stop(err)
+						return
+					}
+					if pending == "" {
+						pending = data
+					}
+					signature.WriteString(part.Str)
+					return
+				case valid && event == "content_block_stop" && c.Request.Context().Err() == nil:
+					err = HandleStreamResponseData(c, info, claudeInfo, setStr(pending, "delta.signature", signature.String()))
+					pending = ""
+					signature.Reset()
+				default:
+					err = types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Incomplete signature block"}, http.StatusFailedDependency)
+				}
 				if err != nil {
 					sr.Stop(err)
 					return
 				}
-			}
-			if isSignature {
-				part := gjson.Get(data, "delta.signature").String()
-				// Bound the aggregate even when every fragment fits the scanner.
-				if signature.Len()+len(part) > 1<<20 {
-					err = types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: "Invalid signature stream"}, http.StatusFailedDependency)
-					sr.Stop(err)
-					return
-				}
-				if pending == "" {
-					pending = data
-				}
-				signature.WriteString(part)
-				return
 			}
 		}
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
@@ -464,7 +471,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 		switch event {
 		case "content_block_start":
-			openBlock = int(gjson.Get(data, "index").Int())
+			index := gjson.Get(data, "index")
+			openBlock = int(index.Int())
+			thinkingBlock = collectSignature && index.Type == gjson.Number && index.Float() == float64(openBlock) && gjson.Get(data, "content_block.type").String() == "thinking"
 		case "content_block_stop":
 			openBlock = -1
 		case "message_stop":

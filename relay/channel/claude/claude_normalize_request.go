@@ -194,7 +194,7 @@ func rejectUnsupportedImageMediaTypes(request *dto.ClaudeRequest) *types.NewAPIE
 	return nil
 }
 
-func restoreBedrockIDs(request *dto.ClaudeRequest) {
+func normalizeBedrockHistory(request *dto.ClaudeRequest) {
 	for i := range request.Messages {
 		blocks, ok := request.Messages[i].Content.([]any)
 		if !ok {
@@ -204,6 +204,15 @@ func restoreBedrockIDs(request *dto.ClaudeRequest) {
 			m, ok := block.(map[string]any)
 			if !ok {
 				continue
+			}
+			if request.Messages[i].Role == "assistant" {
+				kind, _ := m["type"].(string)
+				for _, key := range bedrockBlockDefaults(kind) {
+					value, exists := m[key]
+					if exists && (value == nil || value == "" || value == float64(0)) {
+						delete(m, key)
+					}
+				}
 			}
 			if tid, ok := m["tool_use_id"].(string); ok {
 				m["tool_use_id"] = rewriteIDFromBedrock(tid, bedrockToolPrefix, "toolu_01")

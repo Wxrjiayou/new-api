@@ -2,6 +2,9 @@
   "translation": {
     "Normalize Claude Tools": "正規化 Claude 工具",
     "Force Bedrock Format": "強制 Bedrock 格式",
+    "Force Bedrock Format keeps this option on. Turn it off to restore your preference.": "「強制 Bedrock 格式」已自動啟用並鎖定此選項。關閉總開關後會還原原本的設定。",
+    "Official API signature alignment conflicts with Bedrock signature alignment. Choose one before saving.": "官方 API 簽章對齊與 Bedrock 簽章對齊無法同時啟用。請在儲存前擇一。",
+    "Signature alignment requires request body conversion. Disable Pass Through Body or turn off signature alignment before saving.": "簽章對齊需要轉換請求本文。請在儲存前關閉請求本文透傳或簽章對齊。",
     "Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)": "拒絕 Bedrock 不支援的伺服器端工具（web_search、code_execution 等）",
     "Rewrite responses to match AWS Bedrock format (ID prefixes, error format, field style)": "將響應改寫為 AWS Bedrock 格式（ID 前綴、錯誤格式、欄位風格）",
     "360": "360",

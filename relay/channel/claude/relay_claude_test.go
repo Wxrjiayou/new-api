@@ -766,22 +766,37 @@ func TestBedrockStreamSignatureRoundTrip(t *testing.T) {
 		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + awsbFixtureSonnet46[:11] + `"}}`,
 		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + awsbFixtureSonnet46[11:] + `"}}`,
 		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"` + awsbFixtureOpus47[:17] + `"}}`,
+		`data: {"type":"ping"}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"` + awsbFixtureOpus47[17:] + `"}}`,
+		`data: {"type":"content_block_stop","index":1}`,
 		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`,
 		`data: {"type":"message_stop"}`, ""}, "\n\n")
 	_, apiErr := ClaudeStreamHandler(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, info)
 	require.Nil(t, apiErr)
-	var sig strings.Builder
+	originals := []string{awsbFixtureSonnet46, awsbFixtureOpus47}
+	var blocks []map[string]any
 	for line := range strings.SplitSeq(w.Body.String(), "\n") {
-		if data, ok := strings.CutPrefix(line, "data: "); ok {
-			sig.WriteString(gjson.Get(data, "delta.signature").String())
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || gjson.Get(data, "delta.type").String() != "signature_delta" {
+			continue
 		}
+		require.EqualValues(t, len(blocks), gjson.Get(data, "index").Int())
+		sig := gjson.Get(data, "delta.signature").String()
+		require.NotEmpty(t, sig)
+		require.Less(t, len(blocks), len(originals))
+		require.False(t, sig == originals[len(blocks)])
+		blocks = append(blocks, map[string]any{"type": "thinking", "signature": sig})
 	}
-	require.NotEmpty(t, sig.String())
-	require.NotEqual(t, awsbFixtureSonnet46, sig.String())
-	replay := []byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"` + sig.String() + `"}]}]}`)
+	require.Len(t, blocks, 2)
+	replay, err := common.Marshal(dto.ClaudeRequest{Messages: []dto.ClaudeMessage{{Role: "assistant", Content: blocks}}})
+	require.NoError(t, err)
 	restored, stats := RestoreAWSClaudeSignatureIDs(replay)
-	require.Equal(t, 1, stats.Restored)
-	assert.Equal(t, awsbFixtureSonnet46, gjson.GetBytes(restored, "messages.0.content.0.signature").String())
+	require.Equal(t, 2, stats.Restored)
+	for i := range blocks {
+		assert.True(t, originals[i] == gjson.GetBytes(restored, fmt.Sprintf("messages.0.content.%d.signature", i)).String(), "block %d did not round-trip", i)
+	}
 }
 
 func TestBedrockErrorsBeforeOutput(t *testing.T) {
@@ -822,6 +837,94 @@ func TestBedrockErrorsBeforeOutput(t *testing.T) {
 			got := service.NormalizeUpstreamError(c, info, apiErr)
 			assert.Equal(t, tc.status, got.StatusCode)
 			assert.Contains(t, got.ToClaudeError().Message, tc.exception+": ")
+		})
+	}
+}
+
+func TestBedrockSDKHistory(t *testing.T) {
+	const raw = `{"model":"claude-opus-5-6","max_tokens":64,"messages":[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"thinking","thinking":"keep","signature":"opaque","citations":null,"index":0,"text":""},{"type":"text","text":"answer","citations":[{"type":"char_location"}],"thinking":"","index":0},{"type":"redacted_thinking","data":"hidden","text":"","thinking":"","index":0,"citations":null},{"type":"tool_use","id":"tool_a","name":"read","input":{"index":0,"text":""},"citations":null,"thinking":"","text":"","index":0}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_a","content":"ok"}]}]}`
+	const clean = `[{"type":"thinking","thinking":"keep","signature":"opaque"},{"type":"text","text":"answer","citations":[{"type":"char_location"}]},{"type":"redacted_thinking","data":"hidden"},{"type":"tool_use","id":"tool_a","name":"read","input":{"index":0,"text":""}}]`
+	prev := common.RedisEnabled
+	common.RedisEnabled = true
+	t.Cleanup(func() { common.RedisEnabled = prev })
+	for _, tc := range []struct {
+		cfg     string
+		profile sigProfile
+		tools   bool
+	}{
+		{"000", sigProfileNone, false}, {"001", sigProfileNone, true}, {"010", sigProfileAWSB, false}, {"011", sigProfileAWSB, true},
+		{"100", sigProfileAWSB, true}, {"101", sigProfileAWSB, true}, {"110", sigProfileAWSB, true}, {"111", sigProfileAWSB, true},
+	} {
+		t.Run(tc.cfg, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, common.UnmarshalJsonStr(raw, &req))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(raw))
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			settings := dto.ChannelSettings{ForceBedrockFormat: tc.cfg[0] == '1', AWSBClaudeSignature: tc.cfg[1] == '1', NormalizeClaudeTools: tc.cfg[2] == '1'}
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: req.Model, ChannelSetting: settings}, Request: &req, RelayFormat: types.RelayFormatClaude}
+			converted, err := (&Adaptor{}).ConvertClaudeRequest(c, info, &req)
+			require.NoError(t, err)
+			body, err := common.Marshal(converted)
+			require.NoError(t, err)
+			want := gjson.Get(raw, "messages.1.content").Raw
+			if settings.ForceBedrockFormat {
+				want = clean
+			}
+			assert.JSONEq(t, want, gjson.GetBytes(body, "messages.1.content").Raw)
+			assert.JSONEq(t, gjson.Get(raw, "messages.2").Raw, gjson.GetBytes(body, "messages.2").Raw)
+			assert.Equal(t, tc.profile, signatureProfile(info))
+			assert.Equal(t, tc.tools, shouldNormalizeTools(info))
+			assert.Equal(t, settings, info.ChannelSetting)
+		})
+	}
+}
+
+func TestBedrockSDKContentBlocks(t *testing.T) {
+	for _, block := range []string{
+		`{"type":"thinking","thinking":"keep","signature":"opaque"}`,
+		`{"type":"redacted_thinking","data":"hidden"}`,
+		`{"type":"text","text":"answer","citations":[{"type":"char_location"}]}`,
+		`{"type":"tool_use","id":"tool_a","name":"read","input":{}}`,
+	} {
+		for _, model := range []string{"claude-sonnet-5-6", "claude-opus-5-6"} {
+			start := `{"type":"content_block_start","index":2,"content_block":` + block + `}`
+			assert.JSONEq(t, start, bedrockOverlayStreamEvent(start, "content_block_start", model))
+		}
+	}
+	const polluted = `{"type":"thinking","thinking":"ok","signature":"opaque","citations":null,"index":0,"text":""}`
+	const want = `{"type":"thinking","thinking":"ok","signature":"opaque"}`
+	result := bedrockOverlayBody([]byte(`{"model":"claude-opus-5-6","content":[` + polluted + `]}`))
+	assert.JSONEq(t, want, gjson.GetBytes(result, "content.0").Raw)
+}
+
+func TestBedrockIncompleteSignature(t *testing.T) {
+	oldTimeout, enabled, save := constant.StreamingTimeout, common.RedisEnabled, sigAWSBSave
+	constant.StreamingTimeout, common.RedisEnabled = 5, true
+	t.Cleanup(func() { constant.StreamingTimeout, common.RedisEnabled, sigAWSBSave = oldTimeout, enabled, save })
+	const start = `data: {"type":"message_start","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":12,"output_tokens":1}}}` + "\n\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}` + "\n\n"
+	const end = `data: {"type":"message_stop"}` + "\n\n"
+	for _, tc := range []struct{ name, tail string }{
+		{"EOF", ""}, {"missing block stop", end}, {"wrong stop", `data: {"type":"content_block_stop","index":1}` + "\n\n" + end},
+		{"stream error", `data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}` + "\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := awsbTestStore{}
+			sigAWSBSave = store.save
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-6", ChannelSetting: dto.ChannelSettings{ForceBedrockFormat: true}}}
+			body := start + `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + awsbFixtureSonnet46 + `"}}` + "\n\n" + tc.tail
+			_, apiErr := ClaudeStreamHandler(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, info)
+			require.Nil(t, apiErr)
+			assert.Zero(t, len(store))
+			assert.NotContains(t, w.Body.String(), "event: message_stop")
+			assert.False(t, strings.Contains(w.Body.String(), "signature_delta"))
+			assert.Contains(t, w.Body.String(), "event: error")
+			if tc.name == "stream error" {
+				assert.Contains(t, w.Body.String(), "ServiceUnavailableException")
+			}
 		})
 	}
 }

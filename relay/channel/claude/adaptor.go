@@ -55,7 +55,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		if apiErr := rejectUnsupportedImageMediaTypes(request); apiErr != nil {
 			return nil, apiErr
 		}
-		restoreBedrockIDs(request)
+		normalizeBedrockHistory(request)
 	}
 	// An explicit max_tokens of 0 behaves as unset for thinking-model
 	// application; after that, Bedrock format maps it back to 1 (real

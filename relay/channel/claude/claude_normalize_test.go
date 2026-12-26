@@ -1962,7 +1962,7 @@ func TestBedrockSamplingValidation(t *testing.T) {
 
 func TestBedrock56StreamFields(t *testing.T) {
 	start := bedrockOverlayStreamEvent(`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`, "content_block_start", "claude-opus-5-6")
-	assert.JSONEq(t, `{"citations":null,"index":0,"text":"","thinking":"","type":"text"}`, gjson.Get(start, "content_block").Raw)
+	assert.JSONEq(t, `{"text":"","type":"text"}`, gjson.Get(start, "content_block").Raw)
 	assert.EqualValues(t, 1, gjson.Get(start, "index").Int())
 	delta := `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"abc"}}`
 	got := bedrockOverlayStreamEvent(delta, "content_block_delta", "claude-sonnet-5-6")

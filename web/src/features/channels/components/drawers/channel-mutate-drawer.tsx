@@ -368,7 +368,6 @@ const SENSITIVE_FORM_FIELDS = [
   'plugin_config_draft',
 ] satisfies (keyof ChannelFormValues)[]
 
-
 function parseSettingsRecord(
   settings: string | undefined
 ): Record<string, unknown> {
@@ -674,6 +673,37 @@ export function ChannelMutateDrawer({
   const currentProxy = formValues.proxy
   const currentHttpProtocol = formValues.http_protocol
   const currentForceClaudeFormat = formValues.force_claude_format
+  const forceBedrock = formValues.force_bedrock_format === true
+  const forceTools = forceBedrock || currentForceClaudeFormat === true
+  const bedrockSignature = forceBedrock || formValues.awsb_claude_signature
+  const bedrockLockReason = forceBedrock && (
+    <span className='text-foreground block font-medium'>
+      {t(
+        'Force Bedrock Format keeps this option on. Turn it off to restore your preference.'
+      )}
+    </span>
+  )
+  const signatureConflicts: string[] = []
+  if (currentType === 14) {
+    if (bedrockSignature && formValues.official_claude_signature) {
+      signatureConflicts.push(
+        t(
+          'Official API signature alignment conflicts with Bedrock signature alignment. Choose one before saving.'
+        )
+      )
+    }
+    if (
+      formValues.pass_through_body_enabled &&
+      (bedrockSignature || formValues.official_claude_signature)
+    ) {
+      signatureConflicts.push(
+        t(
+          'Signature alignment requires request body conversion. Disable Pass Through Body or turn off signature alignment before saving.'
+        )
+      )
+    }
+  }
+  const signatureConflict = signatureConflicts.join(' ')
   const {
     unlocked: doubaoApiEditUnlocked,
     handleClick: handleApiConfigSecretClick,
@@ -1760,6 +1790,12 @@ export function ChannelMutateDrawer({
         }
       }
 
+      if (signatureConflict) {
+        setConfigurationSection('request')
+        toast.error(signatureConflict)
+        return
+      }
+
       // Edited plugin settings are saved as values; untouched ones stay as
       // they were saved.
       if (
@@ -1892,6 +1928,7 @@ export function ChannelMutateDrawer({
       providerTarget,
       canEditSensitive,
       sensitiveLocked,
+      signatureConflict,
       channelData,
       form,
       confirmMissingModelMappings,
@@ -2148,9 +2185,7 @@ export function ChannelMutateDrawer({
             <div className='space-y-0.5'>
               <FormLabel>{t('Force Claude Format')}</FormLabel>
               <FormDescription>
-                {t(
-                  'Master switch: enable both body and header normalization'
-                )}
+                {t('Master switch: enable both body and header normalization')}
               </FormDescription>
             </div>
             <FormControl>
@@ -2215,8 +2250,11 @@ export function ChannelMutateDrawer({
         render={({ field }) => (
           <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
             <div className='space-y-0.5'>
-              <FormLabel>{t('Align Claude thinking signatures with Bedrock')}</FormLabel>
+              <FormLabel>
+                {t('Align Claude thinking signatures with Bedrock')}
+              </FormLabel>
               <FormDescription>
+                {bedrockLockReason}
                 {t(
                   'Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.'
                 )}
@@ -2224,8 +2262,8 @@ export function ChannelMutateDrawer({
             </div>
             <FormControl>
               <Switch
-                disabled={sensitiveLocked}
-                checked={field.value ?? false}
+                disabled={sensitiveLocked || forceBedrock}
+                checked={forceBedrock || field.value === true}
                 onCheckedChange={field.onChange}
               />
             </FormControl>
@@ -2238,7 +2276,9 @@ export function ChannelMutateDrawer({
         render={({ field }) => (
           <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
             <div className='space-y-0.5'>
-              <FormLabel>{t('Align Claude thinking signatures with the official API')}</FormLabel>
+              <FormLabel>
+                {t('Align Claude thinking signatures with the official API')}
+              </FormLabel>
               <FormDescription>
                 {t(
                   'Issues fresh thinking signatures in the official first-party shape and restores the originals on the way back. Requires Redis. Cannot be combined with Bedrock signature alignment or body passthrough.'
@@ -2261,7 +2301,9 @@ export function ChannelMutateDrawer({
         render={({ field }) => (
           <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
             <div className='space-y-0.5'>
-              <FormLabel>{t('Rewrite Claude message IDs in the official shape')}</FormLabel>
+              <FormLabel>
+                {t('Rewrite Claude message IDs in the official shape')}
+              </FormLabel>
               <FormDescription>
                 {t(
                   'Replaces the response message id with a time-sortable id matching the official first-party pattern. Useful when upstream relays generate random ids. Independent of the signature and normalization options.'
@@ -2286,6 +2328,7 @@ export function ChannelMutateDrawer({
             <div className='space-y-0.5'>
               <FormLabel>{t('Normalize Claude Tools')}</FormLabel>
               <FormDescription>
+                {bedrockLockReason}
                 {t(
                   'Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)'
                 )}
@@ -2293,8 +2336,8 @@ export function ChannelMutateDrawer({
             </div>
             <FormControl>
               <Switch
-                disabled={sensitiveLocked || currentForceClaudeFormat}
-                checked={field.value || currentForceClaudeFormat}
+                disabled={sensitiveLocked || forceTools}
+                checked={forceTools || field.value === true}
                 onCheckedChange={field.onChange}
               />
             </FormControl>
@@ -2324,6 +2367,11 @@ export function ChannelMutateDrawer({
           </FormItem>
         )}
       />
+      {signatureConflict && (
+        <Alert variant='destructive'>
+          <AlertDescription>{signatureConflict}</AlertDescription>
+        </Alert>
+      )}
     </>
   )
 

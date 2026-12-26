@@ -787,6 +787,32 @@ func bedrockStopFields(data []byte, prefix, model string) []byte {
 	return data
 }
 
+// Older 5.6 streams added empty fields from unrelated block types. SDKs
+// preserve these fields when replaying assistant messages. Only remove the
+// legacy placeholders, never the block payload or nested tool arguments.
+func bedrockBlockDefaults(kind string) []string {
+	switch kind {
+	case "thinking":
+		return []string{"index", "text", "citations"}
+	case "text":
+		return []string{"index", "thinking"}
+	case "tool_use", "redacted_thinking":
+		return []string{"index", "text", "thinking", "citations"}
+	default:
+		return nil
+	}
+}
+
+func cleanBedrockBlock(data []byte, prefix string, block gjson.Result) []byte {
+	for _, key := range bedrockBlockDefaults(block.Get("type").String()) {
+		value := block.Get(key)
+		if value.Raw == "null" || value.Raw == `""` || value.Raw == "0" {
+			data = deleteBytes(data, prefix+key)
+		}
+	}
+	return data
+}
+
 func bedrockOverlayBody(data []byte) []byte {
 	model := gjson.GetBytes(data, "model").String()
 	if id := gjson.GetBytes(data, "id").String(); strings.HasPrefix(id, "msg_") && !isBedrockNewMessageID(id) {
@@ -796,8 +822,9 @@ func bedrockOverlayBody(data []byte) []byte {
 	data = bedrockStopFields(data, "", model)
 	data = bedrockUsage(data, "usage", model, "message")
 	gjson.GetBytes(data, "content").ForEach(func(key, value gjson.Result) bool {
+		prefix := "content." + key.String() + "."
+		data = cleanBedrockBlock(data, prefix, value)
 		if value.Get("type").String() == "tool_use" {
-			prefix := "content." + key.String() + "."
 			if !bedrockLegacyMessages(model) {
 				data = deleteBytes(data, prefix+"caller")
 			}
@@ -811,30 +838,11 @@ func bedrockOverlayBody(data []byte) []byte {
 }
 
 func bedrockOverlayStreamEvent(data, eventType, model string) string {
-	// 5.6 serializes empty block and delta fields. Never overwrite the actual
-	// payload or the event's outer index when adding those defaults.
-	if bedrock56(model) {
-		switch eventType {
-		case "content_block_start":
-			for _, name := range []string{"text", "thinking"} {
-				if !gjson.Get(data, "content_block."+name).Exists() {
-					data = setStr(data, "content_block."+name, "")
-				}
-			}
-			if !gjson.Get(data, "content_block.index").Exists() {
-				data = setStr(data, "content_block.index", 0)
-			}
-			if !gjson.Get(data, "content_block.citations").Exists() {
-				data = setStr(data, "content_block.citations", nil)
-			}
-			if gjson.Get(data, "content_block.type").String() == "tool_use" && gjson.Get(data, "content_block.input").Raw == "{}" {
-				data = deleteStr(data, "content_block.input")
-			}
-		case "content_block_delta":
-			for _, name := range []string{"text", "thinking", "partial_json", "signature"} {
-				if !gjson.Get(data, "delta."+name).Exists() {
-					data = setStr(data, "delta."+name, "")
-				}
+	// Keep 5.6 delta defaults separate from SDK-persisted content blocks.
+	if bedrock56(model) && eventType == "content_block_delta" {
+		for _, name := range []string{"text", "thinking", "partial_json", "signature"} {
+			if !gjson.Get(data, "delta."+name).Exists() {
+				data = setStr(data, "delta."+name, "")
 			}
 		}
 	}
@@ -846,7 +854,9 @@ func bedrockOverlayStreamEvent(data, eventType, model string) string {
 		data = deleteStr(data, "message.req_id")
 		return string(bedrockUsage(bedrockStopFields([]byte(data), "message.", model), "message.usage", model, eventType))
 	case "content_block_start":
-		if gjson.Get(data, "content_block.type").String() == "tool_use" {
+		block := gjson.Get(data, "content_block")
+		data = string(cleanBedrockBlock([]byte(data), "content_block.", block))
+		if block.Get("type").String() == "tool_use" {
 			if !bedrockLegacyMessages(model) {
 				data = deleteStr(data, "content_block.caller")
 			}

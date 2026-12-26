@@ -1694,7 +1694,9 @@ test.each([false, true])(
     expect(toggle).toHaveAttribute('aria-checked', String(enabled))
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-checked', String(!enabled))
-    expect(screen.getByRole('switch', { name: 'Force Claude Format' })).toBeChecked()
+    expect(
+      screen.getByRole('switch', { name: 'Force Claude Format' })
+    ).toBeChecked()
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalled())
     const payload = put.mock.calls[0]?.[1] as { setting: string }
@@ -1704,6 +1706,137 @@ test.each([false, true])(
     expect(setting.awsb_claude_signature).toBe(enabled ? undefined : true)
   }
 )
+
+test.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])(
+  'Force Bedrock Format preserves signature=%s and tools=%s across saves and reopening',
+  async (signature, tools) => {
+    editingChannel = {
+      ...editingChannel,
+      type: 14,
+      setting: JSON.stringify({
+        awsb_claude_signature: signature,
+        normalize_claude_tools: tools,
+      }),
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    // Save, reopen and save unchanged, then reopen and turn the master off.
+    for (const [index, force] of [true, true, false].entries()) {
+      const view = render(<ConfigurationHarness currentRow={editingChannel} />)
+      await screen.findByDisplayValue('Existing channel')
+      await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+      const master = screen.getByRole('switch', {
+        name: 'Force Bedrock Format',
+      })
+      const alignment = screen.getByRole('switch', {
+        name: 'Align Claude thinking signatures with Bedrock',
+      })
+      const normalization = screen.getByRole('switch', {
+        name: 'Normalize Claude Tools',
+      })
+      expect(master).toHaveAttribute('aria-checked', String(index !== 0))
+      if (master.getAttribute('aria-checked') !== String(force)) {
+        await user.click(master)
+      }
+      if (force) {
+        for (const toggle of [alignment, normalization]) {
+          expect(toggle).toBeChecked()
+          expect(toggle).toHaveAttribute('aria-disabled', 'true')
+          expect(toggle).toHaveAccessibleDescription(/Force Bedrock Format/)
+        }
+      } else {
+        expect(alignment).toHaveAttribute('aria-checked', String(signature))
+        expect(normalization).toHaveAttribute('aria-checked', String(tools))
+        for (const toggle of [alignment, normalization]) {
+          expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+          expect(toggle).not.toHaveAccessibleDescription(/Force Bedrock Format/)
+        }
+      }
+      await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(index + 1))
+      const payload = put.mock.calls[index][1] as { setting: string }
+      const saved = JSON.parse(payload.setting)
+      expect(saved.force_bedrock_format).toBe(force)
+      expect(saved.awsb_claude_signature).toBe(signature ? true : undefined)
+      expect(saved.normalize_claude_tools).toBe(tools)
+      view.unmount()
+      client.clear()
+      editingChannel = { ...editingChannel, setting: payload.setting }
+    }
+  }
+)
+
+test('turning off Bedrock leaves tool normalization locked only while Force Claude Format is on', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 14,
+    setting: JSON.stringify({
+      force_bedrock_format: true,
+      force_claude_format: true,
+    }),
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('switch', { name: 'Force Bedrock Format' }))
+  const tools = screen.getByRole('switch', { name: 'Normalize Claude Tools' })
+  expect(tools).toBeChecked()
+  expect(tools).toHaveAttribute('aria-disabled', 'true')
+  expect(tools).not.toHaveAccessibleDescription(/Force Bedrock Format/)
+  await user.click(screen.getByRole('switch', { name: 'Force Claude Format' }))
+  expect(tools).not.toBeChecked()
+  expect(tools).not.toHaveAttribute('aria-disabled', 'true')
+})
+
+test('Force Bedrock Format flags both conflicts without clearing legacy settings', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 14,
+    setting: JSON.stringify({
+      force_bedrock_format: true,
+      official_claude_signature: true,
+      pass_through_body_enabled: true,
+    }),
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const processing = within(
+    screen.getByRole('group', { name: 'Request processing' })
+  )
+  const warning = processing.getByRole('alert')
+  expect(warning).toHaveTextContent(/official API signature/i)
+  expect(warning).toHaveTextContent(/Pass Through Body/)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  expect(put).not.toHaveBeenCalled()
+  const official = processing.getByRole('switch', {
+    name: 'Align Claude thinking signatures with the official API',
+  })
+  const passthrough = processing.getByRole('switch', {
+    name: 'Pass Through Body',
+  })
+  expect(official).toBeChecked()
+  expect(passthrough).toBeChecked()
+  await user.click(official)
+  expect(warning).not.toHaveTextContent(/official API signature/i)
+  expect(warning).toHaveTextContent(/Pass Through Body/)
+  await user.click(passthrough)
+  expect(processing.queryByRole('alert')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+})
 
 test('request processing configuration does not mark the network category as configured', async () => {
   editingChannel = {
@@ -1724,6 +1857,9 @@ test('request processing configuration does not mark the network category as con
       'img',
       { name: 'Configured' }
     )
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', { name: 'Force Bedrock Format' })
   ).not.toBeInTheDocument()
   const processing = screen.getByRole('group', { name: 'Request processing' })
   expect(
