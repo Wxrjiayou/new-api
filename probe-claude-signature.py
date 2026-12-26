@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from typing import Any
 
 import requests
@@ -388,10 +389,55 @@ class Probe:
             print(f"SKIP {name}: missing source signature")
             return
         content = copy.deepcopy(source["content"])
-        if mutation == "signature_byte":
+        if mutation.startswith("foreign_"):
+            source_path = self.args.source_capture or self.args.replay_capture
+            capture = json.loads(source_path.read_text(encoding="utf-8"))
+            foreign_body = json.loads(capture["response_raw"])
+            foreign_content = copy.deepcopy(foreign_body.get("content", []))
+            signature = next(
+                block["signature"] for block in foreign_content
+                if block.get("type") == "thinking" and block.get("signature")
+            )
+            if mutation == "foreign_header":
+                raw = base64.b64decode(signature)
+                outer = parse_fields(raw)
+                inner = next(item for item in outer if item["field"] == 2)
+                header = next(item for item in parse_fields(inner["bytes"]) if item["field"] == 1)
+                replacement = parse_fields(header["bytes"])
+                original_model = next(item for item in replacement if item["field"] == 6)
+                # Keep all protobuf tags and lengths unchanged: alter only
+                # the final model-name byte, never a coincidental ciphertext slice.
+                changed_model = original_model["bytes"][:-1] + b"7"
+                changed_header = bytearray(header["bytes"])
+                offset = header["bytes"].index(original_model["bytes"])
+                changed_header[offset:offset + len(original_model["bytes"])] = changed_model
+                changed_inner = inner["bytes"].replace(header["bytes"], bytes(changed_header))
+                changed_raw = raw.replace(inner["bytes"], changed_inner)
+                signature = base64.b64encode(changed_raw).decode("ascii")
+                content = copy.deepcopy(source["content"])
+                for block in content:
+                    if block.get("type") == "thinking" and block.get("signature"):
+                        block["signature"] = signature
+            else:
+                content = foreign_content
+                for block in content:
+                    if block.get("type") == "thinking" and block.get("signature"):
+                        block["signature"] = signature
+        else:
+            content = copy.deepcopy(source["content"])
+        if mutation in {"signature_byte", "thinking_byte"}:
             changed = 0
             for block in content:
-                if block.get("type") != "thinking" or not block.get("signature"):
+                if block.get("type") != "thinking":
+                    continue
+                if mutation == "thinking_byte":
+                    thinking = block.get("thinking", "")
+                    if not thinking:
+                        continue
+                    block["thinking"] = (" " if thinking[0] != " " else "X") + thinking[1:]
+                    changed += 1
+                    continue
+                if not block.get("signature"):
                     continue
                 raw = bytearray(base64.b64decode(block["signature"]))
                 if not raw:
@@ -400,10 +446,10 @@ class Probe:
                 block["signature"] = base64.b64encode(raw).decode("ascii")
                 changed += 1
             if not changed:
-                raise RuntimeError("no signature available to mutate")
+                raise RuntimeError(f"no content available for {mutation}")
         elif mutation == "strip_thinking":
             content = [block for block in content if block.get("type") != "thinking"]
-        elif mutation == "exact":
+        elif mutation in {"exact", "foreign_exact", "foreign_header"}:
             pass
         else:
             raise ValueError(mutation)
@@ -427,6 +473,7 @@ class Probe:
         lyy = self.records.get("lyy_fresh")
         self.replay("awsb_exact", awsb, "awsb", "exact")
         self.replay("awsb_tampered", awsb, "awsb", "signature_byte")
+        self.replay("awsb_thinking_tampered", awsb, "awsb", "thinking_byte")
         self.replay("awsb_stripped", awsb, "awsb", "strip_thinking")
         self.replay("lyy_exact", lyy, "lyy", "exact")
         self.replay("lyy_tampered", lyy, "lyy", "signature_byte")
@@ -509,8 +556,7 @@ def self_test() -> None:
     else:
         raise AssertionError("truncated field was accepted")
     print("SELF_TEST_OK: wire parsing, header/payload walking, and truncation rejection")
-    synthetic_dir = Path("__synthetic_signature_analysis__")
-    synthetic_dir.mkdir(exist_ok=True)
+    synthetic_dir = Path(tempfile.mkdtemp(prefix="signature-analysis-self-test-"))
     signature = base64.b64encode(raw).decode("ascii")
     capture = {
         "request": {"model": "synthetic"},
@@ -531,6 +577,60 @@ def self_test() -> None:
         "kind": "utf8", "text": "abc", "length": 3
     }
     print("SELF_TEST_OK: blackbox _msg view, structural parsing, and repeated-field reporting")
+    inner = b"\x0a\x04\x08\x01\x20\x02\x2a\x03abc"
+    raw = b"\x08\x24\x12" + bytes([len(inner)]) + inner + b"\x18\x01"
+    model_header = b"\x08\x24\x32\x03abc"
+    model_inner = b"\x0a" + bytes([len(model_header)]) + model_header + b"\x2a\x03abc"
+    model_raw = b"\x12" + bytes([len(model_inner)]) + model_inner + b"\x18\x01"
+    model_signature = base64.b64encode(model_raw).decode("ascii")
+    model_capture = {
+        "request": {"model": "synthetic"},
+        "response_metadata": {},
+        "response_raw": json.dumps({
+            "type": "message",
+            "content": [{"type": "thinking", "thinking": "synthetic", "signature": model_signature}],
+        }),
+    }
+    (synthetic_dir / "model-sample.json").write_text(json.dumps(model_capture), encoding="utf-8")
+    args = parse_args([
+        "--output", str(synthetic_dir),
+        "--replay-capture", str(synthetic_dir / "model-sample.json"),
+        "--cases", "awsb_foreign_header",
+    ])
+    class RecordingProbe(Probe):
+        def request(self, name, channel_name, messages):
+            self.last_messages = messages
+            return {}
+
+    probe = RecordingProbe(args, synthetic_dir)
+    source = {"channel": "awsb", "content": [
+        {"type": "thinking", "thinking": "synthetic", "signature": model_signature}
+    ]}
+    probe.replay("mutation_test", source, "awsb", "foreign_header")
+    assert probe.last_messages[1]["content"][0]["signature"] != signature
+    mutated_raw = base64.b64decode(probe.last_messages[1]["content"][0]["signature"])
+    mutated_outer = parse_fields(mutated_raw)
+    mutated_inner = next(item for item in mutated_outer if item["field"] == 2)
+    mutated_header = next(item for item in parse_fields(mutated_inner["bytes"]) if item["field"] == 1)
+    mutated_model = next(item for item in parse_fields(mutated_header["bytes"]) if item["field"] == 6)
+    assert mutated_model["bytes"] == b"abc"[:-1] + b"7"
+    probe.replay("foreign_test", source, "awsb", "foreign_exact")
+    foreign_block = probe.last_messages[1]["content"][0]
+    assert foreign_block["thinking"] == "synthetic"
+    assert foreign_block["signature"] == model_signature
+    print("SELF_TEST_OK: foreign replay and same-length model mutation")
+    replay_dir = Path(tempfile.mkdtemp(prefix="signature-replay-self-test-"))
+    replay_args = parse_args([
+        "--output", str(replay_dir),
+        "--replay-capture", str(replay_dir / "replay.json"),
+    ])
+    (replay_dir / "replay.json").write_text(json.dumps(model_capture), encoding="utf-8")
+    replay_probe = RecordingProbe(replay_args, replay_dir)
+    replay_probe.replay("foreign_test", source, "awsb", "foreign_exact")
+    replayed_block = replay_probe.last_messages[1]["content"][0]
+    assert replayed_block["type"] == "thinking"
+    assert replayed_block["signature"] == model_signature
+    print("SELF_TEST_OK: foreign capture selection preserves independent source blocks")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -541,6 +641,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--yes", action="store_true", help="Authorize billed live requests")
     parser.add_argument("--samples", type=int, default=3, help="Fresh AWSB conversations")
     parser.add_argument("--controls", action="store_true", help="Add own-channel and cross-channel controls")
+    parser.add_argument("--replay-capture", type=Path, help="Replay a saved response; request only the named cases")
+    parser.add_argument("--source-capture", type=Path, help="Optional separate source response for foreign-signature controls")
+    parser.add_argument("--cases", default="", help="Comma-separated replay case names")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--thinking", choices=["enabled", "adaptive"], default="enabled")
     parser.add_argument("--budget-tokens", type=int, default=2048)
@@ -566,7 +669,28 @@ def main(argv: list[str]) -> int:
         report = analyze_captures(output)
     elif args.yes:
         probe = Probe(args, output)
-        probe.run()
+        if args.replay_capture:
+            capture = json.loads(args.replay_capture.read_text(encoding="utf-8"))
+            body = json.loads(capture["response_raw"])
+            source_path = args.source_capture or args.replay_capture
+            source_capture = json.loads(source_path.read_text(encoding="utf-8"))
+            source_body = json.loads(source_capture["response_raw"])
+            source = {"channel": "awsb", "content": source_body.get("content", [])}
+            cases = {name.strip() for name in args.cases.split(",") if name.strip()}
+            targets = {
+                "awsb_exact": ("awsb", "exact"),
+                "awsb_tampered": ("awsb", "signature_byte"),
+                "awsb_thinking_tampered": ("awsb", "thinking_byte"),
+                "awsb_stripped": ("awsb", "strip_thinking"),
+                "awsb_foreign_exact": ("awsb", "foreign_exact"),
+                "awsb_foreign_header": ("awsb", "foreign_header"),
+                "awsb_to_lyy": ("lyy", "exact"),
+            }
+            for name, (target, mutation) in targets.items():
+                if not cases or name in cases:
+                    probe.replay(name, source, target, mutation)
+        else:
+            probe.run()
         report = analyze_captures(output)
     else:
         print("DRY RUN: no request sent. Add --yes to authorize billed live requests.")
