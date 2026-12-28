@@ -2,10 +2,15 @@ package service
 
 import (
 	"fmt"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/requestmatch"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,4 +213,127 @@ export function parseTaskResult() { return {}; }
 	require.Len(t, filters, 1)
 	assert.Equal(t, "route-alpha", filters[0].TaskPluginKey)
 	assert.Equal(t, []string{"route-alpha", "route-beta"}, filters[0].TaskPluginKeys)
+}
+
+func TestRequestMatchingConditions(t *testing.T) {
+	const raw = `{"version":1,"enabled":true,"scope":{"mode":"selected","models":["opus"]},"root":{"op":"all","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false},{"source":"body","field":"max_tokens","type":"number","op":"gte","value":1024},{"op":"any","children":[{"source":"body","field":"thinking.type","type":"string","op":"eq","value":"enabled"},{"source":"body","field":"thinking.display","type":"string","op":"eq","value":"summarized"}]},{"source":"body","field":"tools","op":"absent"},{"source":"body","field":"cache_control","op":"absent_recursive"},{"source":"body","field":"messages.0.role","type":"string","op":"ne","value":"assistant"},{"source":"feature","field":"input_tokens","type":"integer","op":"lte","value":78}]}}`
+	r, err := requestmatch.Decode([]byte(raw))
+	require.NoError(t, err)
+	assert.True(t, r.Applies("opus"))
+	assert.False(t, r.Applies("other"))
+	const body = `{"stream":false,"max_tokens":1024,"thinking":{"type":"enabled"},"messages":[{"role":"user","content":"cache_control"}]}`
+	for _, tc := range []struct {
+		before, after string
+		count         int
+		want          bool
+		calls         int
+	}{
+		{"false", "false", 78, true, 1}, {"false", "true", 78, false, 0}, {"false", `"false"`, 78, false, 0}, {"false", `true,"stream":false`, 78, false, 0}, {"1024", "1023", 78, false, 0}, {"1024", `1024,"tools":null`, 78, false, 0}, {"1024", `1024,"tools":[]`, 78, false, 0}, {`"type":"enabled"`, `"display":"summarized"`, 77, true, 1}, {`"role"`, `"other"`, 78, false, 0}, {`"content"`, `"cache_control"`, 78, false, 0}, {"1024", "1025", 79, false, 1}, {"1024", "1025", -1, false, 1},
+	} {
+		calls := 0
+		in := &requestmatch.Input{Body: []byte(strings.Replace(body, tc.before, tc.after, 1)), Estimate: func() (int, bool) { calls++; return tc.count, tc.count >= 0 }}
+		for range 2 {
+			var steps []requestmatch.Step
+			assert.Equal(t, tc.want, r.Root.Evaluate(in, "root", &steps), tc.after)
+		}
+		assert.Equal(t, tc.calls, calls, tc.after)
+	}
+	for _, bad := range []string{`{}`, strings.Replace(raw, `"version":1`, `"version":2`, 1), strings.Replace(raw, `"gte"`, `"bad"`, 1), strings.Replace(raw, `["opus"]`, `[]`, 1)} {
+		_, err = requestmatch.Decode([]byte(bad))
+		require.Error(t, err)
+	}
+	original := `{"request_matching":` + raw + `}`
+	next := `{"force_format":true}`
+	require.NoError(t, model.PreserveRequestMatching(&original, &next))
+	assert.JSONEq(t, `{"force_format":true,"request_matching":`+raw+`}`, next)
+}
+
+func TestRequestMatchingSelection(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	var version string
+	require.NoError(t, db.Raw("SELECT sqlite_version()").Scan(&version).Error)
+	t.Log("SQLite", version)
+	special := `{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false}]}}}`
+	for i, p := range []int64{10, 10, 10, 5, 5, 20} {
+		ch := &model.Channel{Id: i + 1, Name: fmt.Sprint(i + 1), Type: 1, Key: "fixture", Group: "default", Models: "opus", Status: common.ChannelStatusEnabled, Priority: common.GetPointer(p)}
+		if i == 1 || i == 2 || i == 4 {
+			ch.Setting = &special
+		}
+		if i == 5 {
+			ch.Setting = common.GetPointer(`{"request_matching":{"version":9}}`)
+		}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "opus", ChannelId: i + 1, Enabled: true, Priority: ch.Priority}).Error)
+	}
+	model.InitChannelCache()
+	for _, cache := range []bool{false, true} {
+		common.MemoryCacheEnabled = cache
+		for _, stream := range []bool{false, true} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(fmt.Sprintf(`{"model":"opus","stream":%t}`, stream)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			param := &RetryParam{Ctx: c, TokenGroup: "default", ModelName: "opus"}
+			ch, _, selErr := SelectChannelForRequest(c, "opus", param)
+			require.Nil(t, selErr)
+			require.NotNil(t, ch)
+			var ids []int
+			for ch != nil {
+				ids = append(ids, ch.Id)
+				require.LessOrEqual(t, len(ids), 5)
+				AppendUsedChannel(c, ch.Id)
+				param.IncreaseRetry()
+				var err error
+				ch, _, err = CacheGetRandomSatisfiedChannel(param)
+				require.NoError(t, err)
+			}
+			if stream {
+				assert.Equal(t, []int{1, 4}, ids)
+			} else {
+				require.Len(t, ids, 5)
+				assert.ElementsMatch(t, []int{2, 3}, ids[:2])
+				assert.Equal(t, []int{1, 5, 4}, ids[2:])
+			}
+		}
+	}
+}
+
+func TestRequestMatchingLocalEstimate(t *testing.T) {
+	in := NewMatchingInput("claude-opus", "/v1/messages", "", []byte(`{"model":"claude-opus","messages":[{"role":"user","content":"hello world"}]}`))
+	require.True(t, in.Prepare())
+	n, ok := in.Estimate()
+	require.True(t, ok)
+	assert.Positive(t, n)
+	media := NewMatchingInput("claude-opus", "/v1/messages", "", []byte(`{"model":"claude-opus","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.invalid/image"}}]}]}`))
+	_, ok = media.Estimate()
+	assert.False(t, ok)
+}
+
+func TestRequestMatchingScopeChangeAndShortCircuit(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	common.MemoryCacheEnabled = false
+	raw := `{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false},{"op":"any","children":[{"source":"feature","field":"input_tokens","type":"integer","op":"lte","value":1024}]}]}}}`
+	ch := &model.Channel{Id: 1, Name: "special", Type: 1, Key: "fixture", Group: "second", Models: "opus", Status: common.ChannelStatusEnabled, Setting: &raw}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "second", Model: "opus", ChannelId: 1, Enabled: true}).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"opus","stream":true,"prompt":"do-not-log"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	param := &RetryParam{Ctx: c, TokenGroup: "first", ModelName: "opus"}
+	require.NoError(t, prepareRoute(c, param.ModelName, param.TokenGroup))
+	param.TokenGroup = "second"
+	selected, _, err := CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.Nil(t, selected)
+	route := currentRoute(c)
+	require.NotNil(t, route)
+	require.Len(t, route.decisions, 1)
+	steps := route.decisions[0].Steps
+	require.Len(t, steps, 4)
+	assert.Equal(t, "skipped", steps[3].Result)
+	data, err := common.Marshal(route.decisions)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "do-not-log")
+	param.ModelName = "different"
+	_, _, err = CacheGetRandomSatisfiedChannel(param)
+	require.Error(t, err)
 }

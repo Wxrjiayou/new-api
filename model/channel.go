@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/requestmatch"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -968,8 +969,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 }
 
 // channelPluginHasHook reports a task plugin channel whose plugin exports
-// hook. It reads the setting without GetSetting, which clears an invalid
-// stored setting.
+// hook. Read only the plugin key without modifying the stored setting.
 func channelPluginHasHook(ch *Channel, hook string) bool {
 	var setting dto.ChannelSettings
 	if ch.Type != constant.ChannelTypeTaskPlugin || ch.Setting == nil || common.UnmarshalJsonStr(*ch.Setting, &setting) != nil {
@@ -1158,6 +1158,9 @@ func SearchTags(keyword string, group string, model string, idSort bool) ([]*str
 }
 
 func (channel *Channel) ValidateSettings() error {
+	if _, err := requestmatch.Parse(channel.Setting); err != nil {
+		return err
+	}
 	channelParams := &dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {
 		err := common.Unmarshal([]byte(*channel.Setting), channelParams)
@@ -1217,10 +1220,7 @@ func (channel *Channel) GetSetting() dto.ChannelSettings {
 		err := common.Unmarshal([]byte(*channel.Setting), &setting)
 		if err != nil {
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
-			channel.Setting = nil // 清空设置以避免后续错误
-			// Only the cleared column is written: the rest of this copy, its key
-			// included, may be older than the stored channel.
-			_ = DB.Model(&Channel{}).Where("id = ?", channel.Id).Update("setting", nil).Error
+			return dto.ChannelSettings{}
 		}
 	}
 	return setting
@@ -1232,7 +1232,12 @@ func (channel *Channel) SetSetting(setting dto.ChannelSettings) {
 		common.SysLog(common.LogText("failed to marshal setting: channel_id=%d, error=%v", channel.Id, err))
 		return
 	}
-	channel.Setting = common.GetPointer[string](string(settingBytes))
+	next := string(settingBytes)
+	if err := PreserveRequestMatching(channel.Setting, &next); err != nil {
+		common.SysError("failed to preserve channel request matching")
+		return
+	}
+	channel.Setting = &next
 }
 
 func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {

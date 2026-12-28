@@ -54,6 +54,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { RequestMatchResult } from '@/components/request-match-result'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -865,6 +866,27 @@ export function DetailsDialog(props: DetailsDialogProps) {
             <PolicyDecisionRecord events={adminInfo.request_policy} />
           </DetailSection>
         ) : null}
+        {props.isAdmin &&
+          other?.admin_info?.request_matching?.map((entry) => (
+            <details
+              key={entry.channel}
+              className='rounded-md border p-3 text-sm'
+            >
+              <summary className='cursor-pointer'>
+                {t('Request matching')} #{entry.channel}:{' '}
+                <RequestMatchResult result={entry.result} />
+              </summary>
+              {entry.steps?.map((step) => (
+                <p className='font-mono text-xs' key={step.path}>
+                  {step.path}:{' '}
+                  <RequestMatchResult
+                    result={step.result}
+                    reason={step.reason}
+                  />
+                </p>
+              ))}
+            </details>
+          ))}
         {props.isAdmin && other?.admin_info?.quota_saturation && (
           <DetailSection
             icon={<AlertTriangle className='size-3.5' aria-hidden='true' />}

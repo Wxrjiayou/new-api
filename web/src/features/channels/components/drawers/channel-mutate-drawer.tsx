@@ -237,6 +237,7 @@ import {
   type ModelMappingDraftRequest,
 } from '../model-mapping-editor'
 import { ModelRedirectPanel } from '../model-redirect-panel'
+import { RequestMatching } from '../request-matching'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 import {
@@ -326,6 +327,7 @@ const SENSITIVE_FORM_FIELDS = [
   'header_override',
   'settings',
   'setting',
+  'request_matching',
   'advanced_custom',
   'is_enterprise_account',
   'vertex_key_type',
@@ -5318,6 +5320,17 @@ export function ChannelMutateDrawer({
                 {httpProtocolFields}
                 {httpShardsFields}
                 {tlsInsecureSkipVerifyFields}
+                {!sensitiveLocked && (
+                  <RequestMatching
+                    value={formValues.request_matching}
+                    models={currentModelsArray}
+                    onChange={(value) =>
+                      form.setValue('request_matching', value, {
+                        shouldDirty: true,
+                      })
+                    }
+                  />
+                )}
               </fieldset>
             </div>
             {upstreamModelDetectionFields}

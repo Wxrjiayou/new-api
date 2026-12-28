@@ -56,6 +56,11 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	common.RedisEnabled, common.MemoryCacheEnabled = false, false
 	common.OptionMap = map[string]string{}
 	if kind == "sqlite" {
+		// InitDB opens its own handle. Release the fixture handle before it is
+		// overwritten so Windows can remove the temporary SQLite file.
+		seed, err := database.DB()
+		require.NoError(t, err)
+		require.NoError(t, seed.Close())
 		common.SQLitePath = isolatedDSN
 		isolatedDSN = "local"
 	}

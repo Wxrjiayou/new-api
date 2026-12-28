@@ -238,6 +238,9 @@ export const channelFormSchema = z
       .string()
       .max(255, 'Remark must be less than 255 characters')
       .optional(),
+    request_matching: z
+      .custom<import('../components/request-matching').MatchingRule>()
+      .optional(),
     setting: z
       .string()
       .optional()
@@ -536,6 +539,7 @@ export function transformChannelToFormDefaults(
     task_extend_plugin_keys: [] as string[],
     request_plugins: [] as string[],
     force_format: false,
+    force_bedrock_format: false,
     force_claude_format: false,
     normalize_claude_body: false,
     normalize_claude_headers: false,
@@ -676,6 +680,13 @@ export function transformChannelToFormDefaults(
     status_code_mapping: channel.status_code_mapping || '',
     tag: channel.tag || '',
     remark: channel.remark || '',
+    request_matching: (() => {
+      try {
+        return JSON.parse(channel.setting || '{}')?.request_matching
+      } catch {
+        return undefined
+      }
+    })(),
     setting: channel.setting || '',
     param_override: channel.param_override || '',
     header_override: channel.header_override || '',
@@ -718,6 +729,7 @@ export function transformChannelToFormDefaults(
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
   const settingObj: Record<string, unknown> = {
+    request_matching: formData.request_matching,
     task_plugin_key:
       formData.type === CHANNEL_TYPE_TASK_PLUGIN
         ? formData.task_plugin_key?.trim() || ''

@@ -1255,6 +1255,10 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if err := model.PreserveRequestMatching(originChannel.Setting, channel.Setting); err != nil {
+		common.ApiErrorT(c, "Invalid request matching rule")
+		return
+	}
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]

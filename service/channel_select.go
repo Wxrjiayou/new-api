@@ -117,6 +117,9 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+	if err := prepareRoute(param.Ctx, param.ModelName, param.TokenGroup); err != nil {
+		return nil, param.TokenGroup, err
+	}
 	var channel *model.Channel
 	var err error
 	selectGroup := param.TokenGroup
@@ -153,12 +156,16 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(
-				autoGroup,
-				param.ModelName,
+			channel, err = selectCandidate(param, autoGroup,
 				priorityRetry,
 				filters,
 			)
+			if err != nil {
+				return nil, autoGroup, err
+			}
+			if channel == nil && HasRequestRoute(param.Ctx) && !crossGroupRetry && len(param.Ctx.GetStringSlice("use_channel")) > 0 {
+				return nil, autoGroup, nil
+			}
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
@@ -199,9 +206,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(
-			param.TokenGroup,
-			param.ModelName,
+		channel, err = selectCandidate(param, param.TokenGroup,
 			max(param.GetRetry()-affinityRetryOffset, 0),
 			filters,
 		)
@@ -323,13 +328,28 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				FilterKind: kind, Channel: channel,
 			}
 		}
+		route := &requestRoute{groups: map[string][]routeCandidate{}, pinned: true}
+		route.add(c, "", modelName, channel)
+		if len(route.decisions) > 0 {
+			route.input = nil
+			c.Set(requestRouteKey, route)
+			if len(route.groups[""]) == 0 {
+				return nil, "", pinnedChannelUnavailable(pin, http.StatusBadRequest, i18n.MsgDistributorNoAvailableChannel)
+			}
+		}
 		return channel, "", nil
 	}
 
 	usingGroup := retry.TokenGroup
 	var channel *model.Channel
 	var selectGroup string
-	if retry.GetRetry() == 0 {
+	if err := prepareRoute(c, modelName, usingGroup); err != nil {
+		return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "channel selection failed"}
+	}
+	if route := currentRoute(c); route != nil {
+		route.preferred, _ = GetPreferredChannelByAffinity(c, modelName, usingGroup)
+	}
+	if retry.GetRetry() == 0 && !HasRequestRoute(c) {
 		if preferredChannelID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup); found {
 			affinityUsable := false
 			preferred, err := model.CacheGetChannel(preferredChannelID)

@@ -1,0 +1,392 @@
+// Package requestmatch evaluates channel rules against immutable client input.
+package requestmatch
+
+import (
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
+	"github.com/tidwall/gjson"
+)
+
+type Rule struct {
+	Version int  `json:"version"`
+	Enabled bool `json:"enabled"`
+	Scope   struct {
+		Mode   string   `json:"mode"`
+		Models []string `json:"models,omitempty"`
+	} `json:"scope"`
+	Root *Node `json:"root"`
+}
+type Node struct {
+	Op       string            `json:"op"`
+	Source   string            `json:"source,omitempty"`
+	Field    string            `json:"field,omitempty"`
+	Type     string            `json:"type,omitempty"`
+	Value    common.RawMessage `json:"value,omitempty"`
+	Children []Node            `json:"children,omitempty"`
+	pattern  *regexp.Regexp
+}
+
+var ErrInvalid = errors.New("Invalid request matching rule")
+
+func Parse(setting *string) (*Rule, error) {
+	if setting == nil || *setting == "" {
+		return nil, nil
+	}
+	if !strings.Contains(*setting, "\\") && !strings.Contains(strings.ToLower(*setting), "request_matching") && gjson.Valid(*setting) && gjson.Parse(*setting).IsObject() {
+		return nil, nil
+	}
+	var s struct {
+		Rule common.RawMessage `json:"request_matching"`
+	}
+	if !gjson.Parse(*setting).IsObject() || common.UnmarshalJsonStr(*setting, &s) != nil {
+		return nil, ErrInvalid
+	}
+	if len(s.Rule) == 0 {
+		return nil, nil
+	}
+	count := 0
+	gjson.Parse(*setting).ForEach(func(k, v gjson.Result) bool {
+		if strings.EqualFold(k.Str, "request_matching") {
+			count++
+		}
+		return true
+	})
+	if count != 1 {
+		return nil, ErrInvalid
+	}
+	return Decode(s.Rule)
+}
+
+func Decode(data []byte) (*Rule, error) {
+	var r Rule
+	if len(data) > 16384 || !gjson.ValidBytes(data) {
+		return nil, ErrInvalid
+	}
+	if !gjson.GetBytes(data, "enabled").Exists() || (gjson.GetBytes(data, "enabled").Type != gjson.True && gjson.GetBytes(data, "enabled").Type != gjson.False) {
+		return nil, ErrInvalid
+	}
+	if common.Unmarshal(data, &r) != nil || r.Version != 1 || !unique(gjson.ParseBytes(data), 0, nil) {
+		return nil, ErrInvalid
+	}
+	switch r.Scope.Mode {
+	case "all":
+		if len(r.Scope.Models) > 0 {
+			return nil, ErrInvalid
+		}
+	case "selected":
+		if len(r.Scope.Models) == 0 {
+			return nil, ErrInvalid
+		}
+		for _, m := range r.Scope.Models {
+			if strings.TrimSpace(m) == "" {
+				return nil, ErrInvalid
+			}
+		}
+	default:
+		return nil, ErrInvalid
+	}
+	leaves := 0
+	if r.Root == nil {
+		if r.Enabled {
+			return nil, ErrInvalid
+		}
+	} else if len(r.Root.Children) == 0 || !r.Root.valid(1, &leaves) {
+		return nil, ErrInvalid
+	}
+	return &r, nil
+}
+
+func (r *Rule) Applies(model string) bool {
+	return r != nil && r.Enabled && (r.Scope.Mode == "all" || slices.Contains(r.Scope.Models, model))
+}
+
+func number(v gjson.Result) (decimal.Decimal, bool) {
+	if v.Type != gjson.Number || len(v.Raw) > 128 {
+		return decimal.Zero, false
+	}
+	d, err := decimal.NewFromString(v.Raw)
+	return d, err == nil && d.Exponent() >= -1024 && d.Exponent() <= 1024
+}
+
+func (n *Node) valid(depth int, leaves *int) bool {
+	if n.Op == "all" || n.Op == "any" {
+		if depth > 4 || len(n.Children) == 0 || n.Source != "" || n.Field != "" || n.Type != "" || len(n.Value) != 0 {
+			return false
+		}
+		for i := range n.Children {
+			if !n.Children[i].valid(depth+1, leaves) {
+				return false
+			}
+		}
+		return true
+	}
+	*leaves++
+	if *leaves > 32 || len(n.Children) != 0 || len(n.Field) > 256 || strings.ContainsAny(n.Field, "*[]") {
+		return false
+	}
+	for part := range strings.SplitSeq(n.Field, ".") {
+		if strings.TrimSpace(part) == "" {
+			return false
+		}
+	}
+	switch n.Source {
+	case "request":
+		if !slices.Contains([]string{"protocol", "path", "model"}, n.Field) || n.Type != "string" {
+			return false
+		}
+	case "feature":
+		if n.Field != "input_tokens" || n.Type != "integer" {
+			return false
+		}
+	case "body":
+		switch n.Op {
+		case "exists", "absent", "exists_recursive", "absent_recursive":
+			return len(n.Value) == 0 && n.Type == "" && (!strings.HasSuffix(n.Op, "_recursive") || !strings.Contains(n.Field, "."))
+		}
+	default:
+		return false
+	}
+	v := gjson.ParseBytes(n.Value)
+	eq := n.Op == "eq" || n.Op == "ne"
+	switch n.Type {
+	case "string":
+		if v.Type != gjson.String {
+			return false
+		}
+		if n.Op == "regex" && len(v.Str) <= 512 {
+			var err error
+			n.pattern, err = regexp.Compile(v.Str)
+			return err == nil
+		}
+		return eq || n.Op == "contains" || n.Op == "not_contains"
+	case "boolean":
+		return eq && (v.Type == gjson.True || v.Type == gjson.False)
+	case "array":
+		if n.Op == "empty" || n.Op == "not_empty" {
+			return len(n.Value) == 0
+		}
+		if !strings.HasPrefix(n.Op, "len_") || n.Op == "len_ne" {
+			return false
+		}
+	case "number", "integer":
+		if strings.HasPrefix(n.Op, "len_") {
+			return false
+		}
+	default:
+		return false
+	}
+	d, ok := number(v)
+	return ok && (n.Type == "number" || d.IsInteger() && !d.IsNegative()) && slices.Contains([]string{"eq", "ne", "gt", "lt", "gte", "lte"}, strings.TrimPrefix(n.Op, "len_"))
+}
+
+// Reject ambiguous objects. Index key names once, without interpreting strings as JSON.
+func unique(v gjson.Result, depth int, keys map[string]bool) bool {
+	if depth > 128 {
+		return false
+	}
+	if v.Type != gjson.JSON {
+		return true
+	}
+	seen := map[string]bool{}
+	ok := true
+	v.ForEach(func(k, x gjson.Result) bool {
+		if k.Type == gjson.String {
+			if seen[k.Str] {
+				ok = false
+				return false
+			}
+			seen[k.Str] = true
+			if keys != nil {
+				keys[k.Str] = true
+			}
+		}
+		ok = unique(x, depth+1, keys)
+		return ok
+	})
+	return ok
+}
+
+type Input struct {
+	Model, Path, Protocol      string
+	Body                       []byte
+	Estimate                   func() (int, bool)
+	parsed, available, counted bool
+	doc                        gjson.Result
+	keys                       map[string]bool
+	Tokens                     *int `json:"-"`
+}
+
+func (in *Input) Prepare() bool {
+	if !in.parsed {
+		in.parsed = true
+		in.doc = gjson.ParseBytes(in.Body)
+		in.keys = map[string]bool{}
+		in.available = gjson.ValidBytes(in.Body) && in.doc.IsObject() && unique(in.doc, 0, in.keys)
+	}
+	return in.available
+}
+
+func (in *Input) lookup(n *Node) (gjson.Result, bool) {
+	switch n.Source {
+	case "request":
+		s := map[string]string{"protocol": in.Protocol, "model": in.Model, "path": in.Path}[n.Field]
+		return gjson.Result{Type: gjson.String, Str: s}, s != ""
+	case "feature":
+		if !in.Prepare() {
+			return gjson.Result{}, false
+		}
+		if !in.counted && in.Estimate != nil {
+			in.counted = true
+			if count, ok := in.Estimate(); ok && count >= 0 {
+				in.Tokens = &count
+			}
+		}
+		if in.Tokens == nil {
+			return gjson.Result{}, false
+		}
+		return gjson.Parse(strconv.Itoa(*in.Tokens)), true
+	}
+	if !in.Prepare() {
+		return gjson.Result{}, false
+	}
+	if strings.HasSuffix(n.Op, "_recursive") {
+		if in.keys[n.Field] {
+			return gjson.Parse("true"), true
+		}
+		return gjson.Result{}, true
+	}
+	v := in.doc
+	for part := range strings.SplitSeq(n.Field, ".") {
+		var child gjson.Result
+		if v.Type == gjson.JSON {
+			v.ForEach(func(k, x gjson.Result) bool {
+				if k.String() == part {
+					child = x
+					return false
+				}
+				return true
+			})
+		}
+		v = child
+		if !v.Exists() {
+			break
+		}
+	}
+	return v, true
+}
+
+func (n *Node) compare(in *Input) (bool, string) {
+	v, ok := in.lookup(n)
+	if !ok {
+		return false, "unavailable"
+	}
+	switch n.Op {
+	case "exists", "exists_recursive":
+		return v.Exists(), "field_missing"
+	case "absent", "absent_recursive":
+		return !v.Exists(), "field_present"
+	}
+	if !v.Exists() {
+		return false, "field_missing"
+	}
+	want := gjson.ParseBytes(n.Value)
+	op := n.Op
+	const failed = "comparison_failed"
+	switch n.Type {
+	case "string":
+		if v.Type == gjson.String {
+			switch op {
+			case "eq", "ne":
+				return (v.Str == want.Str) == (op == "eq"), failed
+			case "contains", "not_contains":
+				return strings.Contains(v.Str, want.Str) == (op == "contains"), failed
+			case "regex":
+				return n.pattern.MatchString(v.Str), failed
+			}
+		}
+	case "boolean":
+		if v.Type == gjson.True || v.Type == gjson.False {
+			return (v.Type == want.Type) == (op == "eq"), failed
+		}
+	default:
+		if n.Type == "array" {
+			if !v.IsArray() {
+				return false, "type_mismatch"
+			}
+			size := 0
+			v.ForEach(func(_, _ gjson.Result) bool { size++; return true })
+			if op == "empty" || op == "not_empty" {
+				return (size == 0) == (op == "empty"), failed
+			}
+			v = gjson.Parse(strconv.Itoa(size))
+			op = strings.TrimPrefix(op, "len_")
+		}
+		a, valid := number(v)
+		b, _ := number(want)
+		if valid && (n.Type != "integer" || a.IsInteger()) {
+			cmp := a.Cmp(b)
+			switch op {
+			case "eq":
+				return cmp == 0, failed
+			case "ne":
+				return cmp != 0, failed
+			case "gt":
+				return cmp > 0, failed
+			case "lt":
+				return cmp < 0, failed
+			case "gte":
+				return cmp >= 0, failed
+			case "lte":
+				return cmp <= 0, failed
+			}
+		}
+	}
+	return false, "type_mismatch"
+}
+
+type Step struct {
+	Path   string `json:"path"`
+	Result string `json:"result"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func (n *Node) markSkipped(path string, steps *[]Step) {
+	*steps = append(*steps, Step{path, "skipped", "short_circuit"})
+	for i := range n.Children {
+		n.Children[i].markSkipped(path+"."+strconv.Itoa(i), steps)
+	}
+}
+
+func (n *Node) Evaluate(in *Input, path string, steps *[]Step) bool {
+	idx := len(*steps)
+	*steps = append(*steps, Step{Path: path})
+	var ok bool
+	var reason string
+	if len(n.Children) == 0 {
+		ok, reason = n.compare(in)
+	} else {
+		all := n.Op == "all"
+		ok = all
+		for i := range n.Children {
+			p := path + "." + strconv.Itoa(i)
+			if ok != all {
+				n.Children[i].markSkipped(p, steps)
+				continue
+			}
+			ok = n.Children[i].Evaluate(in, p, steps)
+		}
+	}
+	if ok {
+		(*steps)[idx].Result = "matched"
+	} else {
+		(*steps)[idx].Result = "excluded"
+		(*steps)[idx].Reason = reason
+	}
+	return ok
+}
