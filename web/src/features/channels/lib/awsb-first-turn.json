@@ -1,0 +1,143 @@
+{
+  "op": "all",
+  "children": [
+    {
+      "source": "request",
+      "field": "protocol",
+      "op": "eq",
+      "type": "string",
+      "value": "claude_messages"
+    },
+    {
+      "source": "request",
+      "field": "model",
+      "op": "eq",
+      "type": "string",
+      "value": "claude-sonnet-4-6"
+    },
+    {
+      "op": "any",
+      "children": [
+        {
+          "source": "body",
+          "field": "stream",
+          "op": "eq",
+          "type": "boolean",
+          "value": false
+        },
+        {
+          "source": "body",
+          "field": "stream",
+          "op": "absent"
+        }
+      ]
+    },
+    {
+      "source": "body",
+      "field": "max_tokens",
+      "op": "gte",
+      "type": "number",
+      "value": 1024
+    },
+    {
+      "source": "body",
+      "field": "system",
+      "op": "absent"
+    },
+    {
+      "source": "body",
+      "field": "cache_control",
+      "op": "absent_recursive"
+    },
+    {
+      "op": "any",
+      "children": [
+        {
+          "source": "body",
+          "field": "tools",
+          "op": "absent"
+        },
+        {
+          "source": "body",
+          "field": "tools",
+          "op": "empty",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "op": "any",
+      "children": [
+        {
+          "op": "all",
+          "children": [
+            {
+              "source": "body",
+              "field": "thinking.type",
+              "op": "eq",
+              "type": "string",
+              "value": "adaptive"
+            },
+            {
+              "source": "body",
+              "field": "thinking.display",
+              "op": "eq",
+              "type": "string",
+              "value": "summarized"
+            }
+          ]
+        },
+        {
+          "op": "all",
+          "children": [
+            {
+              "source": "body",
+              "field": "thinking.type",
+              "op": "eq",
+              "type": "string",
+              "value": "enabled"
+            },
+            {
+              "op": "any",
+              "children": [
+                {
+                  "source": "body",
+                  "field": "thinking.display",
+                  "op": "absent"
+                },
+                {
+                  "source": "body",
+                  "field": "thinking.display",
+                  "op": "eq",
+                  "type": "string",
+                  "value": "summarized"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": "feature",
+      "field": "first_turn",
+      "op": "eq",
+      "type": "boolean",
+      "value": true
+    },
+    {
+      "source": "feature",
+      "field": "last_user_text_blocks",
+      "op": "eq",
+      "type": "integer",
+      "value": 1
+    },
+    {
+      "source": "feature",
+      "field": "last_user_text_bytes",
+      "op": "lte",
+      "type": "integer",
+      "value": 2048
+    }
+  ]
+}

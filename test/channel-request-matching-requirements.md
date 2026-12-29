@@ -353,3 +353,17 @@ flowchart TD
 ---
 
 实现入口、接口示例及验证进度见[开发文档](./channel-request-matching-development.md)。本文件的验收用例描述预期行为，执行情况以开发文档为准。
+
+## 12. AWSB 首轮模板补充验收
+
+依据 2026-12-28 的双渠道假设报告，仅对 claude-sonnet-4-6 的 Messages 首轮提供可选模板。报告中的 A、B 表示响应分类。续聊观察不一致，默认不命中该模板，不强制绑定；由其他合格渠道承接。
+
+| 场景 | 预期 |
+|---|---|
+| 基准单用户、纯文本、非流式、max_tokens=4096、adaptive + summarized | 2048 UTF-8 字节命中，2049 排除；JSON 转义不改变文本长度 |
+| 输出上限 1023 / 1024；stream 缺失 / true | 其余取基准时分别排除 / 命中；命中 / 排除 |
+| enabled 且 display 缺失或 summarized；显式 omitted | 前两者命中，后者排除；adaptive 必须为 summarized |
+| tools 缺失或 []；非空工具、system、任意层 cache_control | 前两者命中，其余排除 |
+| 单 text 块、双 text 块、混合媒体、带 assistant 历史 | 仅第一种命中 |
+
+通用条件支持全部用户文本字节数、最后一条用户文本字节数、最后一条用户文本块数、首轮和助手历史。它们可独立配置。保留原规则，确认套用模板时仅替换草稿条件。

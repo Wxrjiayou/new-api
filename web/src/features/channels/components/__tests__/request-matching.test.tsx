@@ -3,6 +3,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   cleanup,
 } from '@testing-library/react'
 /*
@@ -92,16 +93,30 @@ it('tests unsaved conditions and clears the result when input changes', async ()
   vi.mocked(api.post).mockResolvedValue({
     data: {
       success: true,
-      data: { applicable: true, matched: true, steps: [], input_tokens: null },
+      data: {
+        applicable: true,
+        matched: true,
+        steps: [],
+        input_tokens: null,
+        message_stats: {
+          first_turn: true,
+          has_assistant_history: false,
+          user_text_bytes: 0,
+          last_user_text_bytes: 0,
+          last_user_text_blocks: 1,
+        },
+      },
     },
   })
   render(<TestForm />)
   fireEvent.click(screen.getByText(/Request matching/))
   const input = screen.getByLabelText('body')
-  const body = '{"model":"opus","stream":false}'
+  const body =
+    '{"model":"opus","stream":false,"messages":[{"role":"user","content":""}]}'
   fireEvent.change(input, { target: { value: body } })
   fireEvent.click(screen.getByText('Test draft'))
   await waitFor(() => expect(screen.getByText('Matched')).toBeTruthy())
+  expect(screen.getByText('Last user text bytes (UTF-8): 0')).toBeTruthy()
   expect(api.post).toHaveBeenCalledWith('/api/channel/request-matching/test', {
     rule: fixture,
     path: '/v1/messages',
@@ -109,6 +124,7 @@ it('tests unsaved conditions and clears the result when input changes', async ()
   })
   fireEvent.change(input, { target: { value: '{}' } })
   expect(screen.queryByText('Matched')).toBeNull()
+  expect(screen.queryByText('Last user text bytes (UTF-8): 0')).toBeNull()
 })
 
 it('retains nested conditions when matching is turned off and back on', () => {
@@ -121,4 +137,41 @@ it('retains nested conditions when matching is turned off and back on', () => {
   fireEvent.click(toggle)
   expect(screen.getByText(/Request matching - Enabled/)).toBeTruthy()
   expect(screen.getAllByLabelText('Value')).toHaveLength(2)
+})
+
+it('previews the editable AWSB template without saving it or enabling matching', async () => {
+  const change = vi.fn()
+  render(
+    <RequestMatching
+      models={['claude-sonnet-4-6']}
+      value={{
+        ...fixture,
+        enabled: false,
+        scope: { mode: 'selected', models: ['claude-sonnet-4-6'] },
+      }}
+      onChange={change}
+    />
+  )
+  fireEvent.click(screen.getByText(/Request matching/))
+  fireEvent.click(screen.getByText('AWSB first-turn template'))
+  expect(change).not.toHaveBeenCalled()
+  const prompt = await screen.findByRole('alertdialog')
+  fireEvent.click(
+    within(prompt).getByRole('button', { name: 'AWSB first-turn template' })
+  )
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({
+      enabled: false,
+      scope: { mode: 'selected', models: ['claude-sonnet-4-6'] },
+      root: expect.objectContaining({
+        children: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'last_user_text_bytes',
+            value: 2048,
+          }),
+        ]),
+      }),
+    })
+  )
+  expect(api.post).not.toHaveBeenCalled()
 })

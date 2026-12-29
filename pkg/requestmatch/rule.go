@@ -141,7 +141,16 @@ func (n *Node) valid(depth int, leaves *int) bool {
 			return false
 		}
 	case "feature":
-		if n.Field != "input_tokens" || n.Type != "integer" {
+		switch n.Field {
+		case "input_tokens", "user_text_bytes", "last_user_text_bytes", "last_user_text_blocks":
+			if n.Type != "integer" {
+				return false
+			}
+		case "first_turn", "has_assistant_history":
+			if n.Type != "boolean" {
+				return false
+			}
+		default:
 			return false
 		}
 	case "body":
@@ -212,7 +221,120 @@ func unique(v gjson.Result, depth int, keys map[string]bool) bool {
 	return ok
 }
 
+// MessageStats counts decoded UTF-8 bytes, excluding JSON framing and non-user roles.
+// Nil means a metric cannot be established; it must not compare as zero or false.
+type MessageStats struct {
+	UserTextBytes       *int `json:"user_text_bytes,omitempty"`
+	LastUserTextBytes   *int `json:"last_user_text_bytes,omitempty"`
+	LastUserTextBlocks  *int `json:"last_user_text_blocks,omitempty"`
+	FirstTurn           bool `json:"first_turn"`
+	HasAssistantHistory bool `json:"has_assistant_history"`
+}
+
+func userTextSize(content gjson.Result) (int, int, bool) {
+	if content.Type == gjson.String {
+		return len(content.Str), 1, true
+	}
+	if !content.IsArray() {
+		return 0, 0, false
+	}
+	size, blocks := 0, 0
+	valid := true
+	content.ForEach(func(_, b gjson.Result) bool {
+		if !b.IsObject() || b.Get("type").Str != "text" {
+			valid = false
+			return false
+		}
+		text := b.Get("text")
+		if text.Type != gjson.String {
+			valid = false
+			return false
+		}
+		size += len(text.Str)
+		blocks++
+		return true
+	})
+	return size, blocks, valid && blocks > 0
+}
+
+// MessageStats is lazy and shared by all rules for this request.
+func (in *Input) MessageStats() *MessageStats {
+	if in.inspected || !in.Prepare() {
+		return in.stats
+	}
+	in.inspected = true
+	messages := in.doc.Get("messages")
+	if !messages.IsArray() {
+		return nil
+	}
+	stats := &MessageStats{}
+	count, users, total := 0, 0, 0
+	valid, allText := true, true
+	messages.ForEach(func(_, m gjson.Result) bool {
+		count++
+		if !m.IsObject() {
+			valid = false
+			return false
+		}
+		switch m.Get("role").Str {
+		case "assistant":
+			stats.HasAssistantHistory = true
+		case "system", "developer", "tool": // Non-user messages disqualify a single-message first turn.
+		case "user":
+			users++
+			size, blocks, ok := userTextSize(m.Get("content"))
+			if !ok {
+				allText = false
+				stats.LastUserTextBytes = nil
+				stats.LastUserTextBlocks = nil
+				return true
+			}
+			total += size
+			stats.LastUserTextBytes = &size
+			stats.LastUserTextBlocks = &blocks
+		default:
+			valid = false
+			return false
+		}
+		return true
+	})
+	if !valid || users == 0 {
+		return nil
+	}
+	stats.FirstTurn = count == 1
+	if allText {
+		stats.UserTextBytes = &total
+	}
+	in.stats = stats
+	return stats
+}
+
+func (s *MessageStats) lookup(field string) (gjson.Result, bool) {
+	if s == nil {
+		return gjson.Result{}, false
+	}
+	var count *int
+	switch field {
+	case "first_turn":
+		return gjson.Parse(strconv.FormatBool(s.FirstTurn)), true
+	case "has_assistant_history":
+		return gjson.Parse(strconv.FormatBool(s.HasAssistantHistory)), true
+	case "user_text_bytes":
+		count = s.UserTextBytes
+	case "last_user_text_bytes":
+		count = s.LastUserTextBytes
+	case "last_user_text_blocks":
+		count = s.LastUserTextBlocks
+	}
+	if count == nil {
+		return gjson.Result{}, false
+	}
+	return gjson.Parse(strconv.Itoa(*count)), true
+}
+
 type Input struct {
+	inspected                  bool
+	stats                      *MessageStats
 	Model, Path, Protocol      string
 	Body                       []byte
 	Estimate                   func() (int, bool)
@@ -240,6 +362,9 @@ func (in *Input) lookup(n *Node) (gjson.Result, bool) {
 	case "feature":
 		if !in.Prepare() {
 			return gjson.Result{}, false
+		}
+		if n.Field != "input_tokens" {
+			return in.MessageStats().lookup(n.Field)
 		}
 		if !in.counted && in.Estimate != nil {
 			in.counted = true

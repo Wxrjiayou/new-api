@@ -30,6 +30,8 @@ import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 
+import awsbFirstTurn from '../lib/awsb-first-turn.json'
+
 type Leaf = {
   source: string
   field: string
@@ -49,6 +51,12 @@ const presets: Record<string, string> = {
   'request.path': 'string',
   'request.model': 'string',
   'feature.input_tokens': 'integer',
+  'feature.user_text_bytes': 'integer',
+  'feature.last_user_text_bytes': 'integer',
+  'feature.last_user_text_blocks': 'integer',
+  'feature.first_turn': 'boolean',
+  'feature.has_assistant_history': 'boolean',
+  'body.system': 'presence',
   'body.stream': 'boolean',
   'body.max_tokens': 'number',
   'body.temperature': 'number',
@@ -127,6 +135,11 @@ function Pick({
     len_lt: `${t('Length')} <`,
     len_lte: `${t('Length')} <=`,
     'feature.input_tokens': t('Estimated input tokens'),
+    'feature.user_text_bytes': t('User text bytes (UTF-8)'),
+    'feature.last_user_text_bytes': t('Last user text bytes (UTF-8)'),
+    'feature.last_user_text_blocks': t('Last user text blocks'),
+    'feature.first_turn': t('Single user turn'),
+    'feature.has_assistant_history': t('Contains assistant history'),
     eq: '=',
     ne: '!=',
     gte: '>=',
@@ -252,8 +265,7 @@ function Conditions({
         }
         const key = `${child.source}.${child.field}`
         const kind = child.type ?? 'presence'
-        const custom =
-          !(key in presets) || kind !== presets[key] || customRows.includes(i)
+        const custom = !(key in presets) || customRows.includes(i)
         return (
           <div key={rowKey} className='flex flex-wrap items-center gap-2'>
             <Pick
@@ -334,6 +346,13 @@ type Outcome = {
   matched: boolean
   steps: { path: string; result: string; reason?: string }[]
   input_tokens: number | null
+  message_stats?: {
+    user_text_bytes?: number
+    last_user_text_bytes?: number
+    last_user_text_blocks?: number
+    first_turn: boolean
+    has_assistant_history: boolean
+  } | null
 }
 export function RequestMatching({
   value,
@@ -351,6 +370,8 @@ export function RequestMatching({
     scope: { mode: 'all' },
     root: null,
   }
+  const [templateOpen, setTemplateOpen] = useState(false)
+  const [treeRevision, setTreeRevision] = useState(0)
   const [clear, setClear] = useState(false)
   const [source, setSource] = useState('')
   const [path, setPath] = useState('/v1/messages')
@@ -377,6 +398,7 @@ export function RequestMatching({
         )
         if (id !== seq.current) return
         if (!res.data.success) throw new Error()
+        setTreeRevision((n) => n + 1)
         edit({ root: res.data.data.root })
       } else {
         const res = await api.post<{ success: boolean; data: Outcome }>(
@@ -429,8 +451,30 @@ export function RequestMatching({
           onChange={(m) => edit({ scope: { mode: 'selected', models: m } })}
         />
       )}
+      <Button
+        variant='outline'
+        type='button'
+        onClick={() => setTemplateOpen(true)}
+      >
+        {t('AWSB first-turn template')}
+      </Button>
+      <ConfirmDialog
+        open={templateOpen}
+        onOpenChange={setTemplateOpen}
+        title={t('Replace draft conditions?')}
+        desc={t(
+          'For claude-sonnet-4-6 Messages only. Replaces conditions, keeping the switch and model scope. Save to apply.'
+        )}
+        confirmText={t('AWSB first-turn template')}
+        handleConfirm={() => {
+          setTreeRevision((n) => n + 1)
+          edit({ root: structuredClone(awsbFirstTurn) })
+          setTemplateOpen(false)
+        }}
+      />
       {r.root ? (
         <Conditions
+          key={treeRevision}
           atLimit={countConditions(r.root) >= 32}
           node={r.root}
           depth={1}
@@ -524,6 +568,38 @@ export function RequestMatching({
             <p>
               {t('Estimated input tokens')}: {formatNumber(out.input_tokens)}
             </p>
+          )}
+          {out.message_stats && (
+            <div className='space-y-1 text-xs'>
+              <p>
+                {t('User text bytes (UTF-8)')}:{' '}
+                {out.message_stats.user_text_bytes == null
+                  ? t('Input unavailable')
+                  : formatNumber(out.message_stats.user_text_bytes)}
+              </p>
+              <p>
+                {t('Last user text bytes (UTF-8)')}:{' '}
+                {out.message_stats.last_user_text_bytes == null
+                  ? t('Input unavailable')
+                  : formatNumber(out.message_stats.last_user_text_bytes)}
+              </p>
+              <p>
+                {t('Last user text blocks')}:{' '}
+                {out.message_stats.last_user_text_blocks == null
+                  ? t('Input unavailable')
+                  : formatNumber(out.message_stats.last_user_text_blocks)}
+              </p>
+              <p>
+                {t('Single user turn')}: {String(out.message_stats.first_turn)}{' '}
+                · {t('Contains assistant history')}:{' '}
+                {String(out.message_stats.has_assistant_history)}
+              </p>
+              <p className='text-muted-foreground'>
+                {t(
+                  'A string counts as one block. Mixed media makes text size unavailable.'
+                )}
+              </p>
+            </div>
           )}
           {out.steps.map((s) => (
             <p key={s.path} className='font-mono text-xs'>

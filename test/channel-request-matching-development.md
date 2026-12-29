@@ -132,3 +132,23 @@ bun run build
 ## 5. 发布与回退
 
 先升级所有参与选路和管理的节点，再在测试分组启用一个受限渠道。确认普通渠道可独立接收流量后再扩大范围。若需立即阻止受限渠道接收普通请求，先停用整个渠道；单独关闭匹配开关会使它恢复参与普通选路。回退到不识别规则的版本前同样先停用受限渠道。
+
+## 6. AWSB 首轮模板与消息统计
+
+在「请求匹配」选择「AWSB 首轮模板」，确认替换草稿。保留原开关与模型范围；在保存前先试算。模板将请求协议和模型作为显式条件：若范围是全部模型，其他模型也会因模板条件不满足而被排除。若只想限制该模型，请将「仅指定模型」设为 claude-sonnet-4-6。
+
+模板位于 web/src/features/channels/lib/awsb-first-turn.json。它是根据报告选取的可编辑条件，不代表已确认的上游算法。其余条件满足时，最后一条用户文本 2048 字节命中，2049 字节排除。单字符串按一个块计，纯文本块按解码后的 UTF-8 长度求和，不加分隔符；混合媒体或空块数组无法统计，相关条件不成立。试算返回 message_stats，仅包含统计量和布尔值。旧 input_tokens 规则仍按 Token 判断。
+
+可在 web 目录运行 bun run test request-matching.test.tsx，在仓库根目录运行 go test ./service -run '^TestRequestMatching' -count=1；后端测试直接读取前端模板并以合成样本验证。
+
+### 双渠道试算示例
+
+让两个可用渠道同属一个测试分组，支持同一模型且优先级相同。A 作为普通渠道，B 启用请求匹配，范围仅选 claude-sonnet-4-6，套用首轮模板。试算路径选择 /v1/messages，输入：
+
+```json
+{"model":"claude-sonnet-4-6","max_tokens":4096,"thinking":{"type":"adaptive","display":"summarized"},"messages":[{"role":"user","content":"你好"}]}
+```
+
+预期为 6 字节、1 个文本块，命中 B 的规则。增加 `"stream":true` 后不命中。试算只判断当前草稿，实际选路还取决于分组、渠道状态、优先级和重试设置。
+
+本轮运行 `go test ./service ./router -run '^Test(RequestMatching.*|AccessTokenRouteRulesCoverEveryDashboardRoute|SelectChannelForRequest.*)$' -v -count=1 -timeout 90s` 通过。SQLite 3.50.4 下内存缓存开启、关闭两种模式均验证：其他条件符合时，2048 字节首选 B，重试可选 A；2049 字节仅选 A。前端请求匹配测试 4 项、类型检查、组件静态检查及生产构建通过。以上为合成样本和本地选路验证，未回放原始报告矩阵，也未访问生产上游。

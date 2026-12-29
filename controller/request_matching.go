@@ -62,5 +62,5 @@ func TestChannelRule(c *gin.Context) {
 	steps := []requestmatch.Step{}
 	applies := rule.Applies(payload.Model)
 	matched := rule.Root.Evaluate(in, "root", &steps)
-	common.ApiSuccess(c, gin.H{"applicable": applies, "matched": matched, "steps": steps, "input_tokens": in.Tokens})
+	common.ApiSuccess(c, gin.H{"applicable": applies, "matched": matched, "steps": steps, "input_tokens": in.Tokens, "message_stats": in.MessageStats()})
 }

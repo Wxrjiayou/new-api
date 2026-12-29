@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -213,6 +214,118 @@ export function parseTaskResult() { return {}; }
 	require.Len(t, filters, 1)
 	assert.Equal(t, "route-alpha", filters[0].TaskPluginKey)
 	assert.Equal(t, []string{"route-alpha", "route-beta"}, filters[0].TaskPluginKeys)
+}
+
+func TestRequestMatchingAWSBFirstTurn(t *testing.T) {
+	tree, err := os.ReadFile("../web/src/features/channels/lib/awsb-first-turn.json")
+	require.NoError(t, err)
+	rule, err := requestmatch.Decode([]byte(`{"version":1,"enabled":true,"scope":{"mode":"all"},"root":` + string(tree) + "}"))
+	require.NoError(t, err)
+	const base = `{"model":"claude-sonnet-4-6","stream":false,"max_tokens":4096,"thinking":{"type":"adaptive","display":"summarized"},"messages":[{"role":"user","content":"hi"}]}`
+	for _, tc := range []struct {
+		name, from, to string
+		want           bool
+	}{
+		{"baseline", `"hi"`, `"hi"`, true},
+		{"invalid stream", `"stream":false`, `"stream":"false"`, false},
+		{"stream", `"stream":false`, `"stream":true`, false},
+		{"no stream", `"stream":false,`, "", true},
+		{"1023", "4096", "1023", false}, {"1024", "4096", "1024", true},
+		{"mixed 2048", `"hi"`, `"` + strings.Repeat("中", 682) + "xy" + `"`, true},
+		{"mixed 2049", `"hi"`, `"` + strings.Repeat("中", 683) + `"`, false},
+		{"escaped 2048", `"hi"`, `"` + strings.Repeat(`\u4e2d`, 682) + "xy" + `"`, true},
+		{"emoji 2049", `"hi"`, `"` + strings.Repeat("🙂", 512) + "x" + `"`, false},
+		{"one block", `"hi"`, `[{"type":"text","text":"hi"}]`, true},
+		{"two blocks", `"hi"`, `[{"type":"text","text":"h"},{"type":"text","text":"i"}]`, false},
+		{"mixed content", `"hi"`, `[{"type":"text","text":"hi"},{"type":"image"}]`, false},
+		{"cache", `"hi"`, `[{"type":"text","text":"hi","cache_control":{}}]`, false},
+		{"empty tools", `"stream"`, `"tools":[],"stream"`, true},
+		{"null tools", `"stream"`, `"tools":null,"stream"`, false},
+		{"tools", `"stream"`, `"tools":[{}],"stream"`, false},
+		{"system", `"stream"`, `"system":"a","stream"`, false},
+		{"adaptive absent", `,"display":"summarized"`, "", false},
+		{"enabled absent", `"adaptive","display":"summarized"`, `"enabled"`, true},
+		{"enabled summarized", `"adaptive"`, `"enabled"`, true},
+		{"enabled omitted", `"adaptive","display":"summarized"`, `"enabled","display":"omitted"`, false},
+		{"history", `"messages":[`, `"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},`, false},
+		{"invalid text", `"hi"`, `null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, 1, strings.Count(base, tc.from))
+			body := strings.Replace(base, tc.from, tc.to, 1)
+			in := NewMatchingInput("claude-sonnet-4-6", "/v1/messages", "", []byte(body))
+			var steps []requestmatch.Step
+			assert.Equal(t, tc.want, rule.Root.Evaluate(in, "root", &steps))
+			assert.Nil(t, in.Tokens)
+		})
+	}
+	for _, pair := range [][2]string{{"other", "/v1/messages"}, {"claude-sonnet-4-6", "/v1/chat/completions"}} {
+		var steps []requestmatch.Step
+		assert.False(t, rule.Root.Evaluate(NewMatchingInput(pair[0], pair[1], "", []byte(base)), "root", &steps))
+	}
+}
+
+func TestRequestMatchingAWSBSelection(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	tree, err := os.ReadFile("../web/src/features/channels/lib/awsb-first-turn.json")
+	require.NoError(t, err)
+	const name = "claude-sonnet-4-6"
+	for _, id := range []int{1, 2} {
+		ch := &model.Channel{Id: id, Name: fmt.Sprint(id), Type: 1, Key: "fixture", Group: "default", Models: name, Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(10))}
+		if id == 2 {
+			ch.Setting = common.GetPointer(`{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"selected","models":["claude-sonnet-4-6"]},"root":` + string(tree) + "}}")
+		}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: name, ChannelId: id, Enabled: true, Priority: ch.Priority}).Error)
+	}
+	model.InitChannelCache()
+	for _, cache := range []bool{false, true} {
+		common.MemoryCacheEnabled = cache
+		for _, tc := range []struct {
+			size int
+			want []int
+		}{{2048, []int{2, 1}}, {2049, []int{1}}} {
+			t.Run(fmt.Sprintf("cache=%t/bytes=%d", cache, tc.size), func(t *testing.T) {
+				body := fmt.Sprintf(`{"model":"%s","max_tokens":4096,"thinking":{"type":"adaptive","display":"summarized"},"messages":[{"role":"user","content":"%s"}]}`, name, strings.Repeat("x", tc.size))
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				param := &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name}
+				ch, _, selErr := SelectChannelForRequest(c, name, param)
+				require.Nil(t, selErr)
+				for _, id := range tc.want {
+					require.NotNil(t, ch)
+					require.Equal(t, id, ch.Id)
+					AppendUsedChannel(c, ch.Id)
+					param.IncreaseRetry()
+					var retryErr error
+					ch, _, retryErr = CacheGetRandomSatisfiedChannel(param)
+					require.NoError(t, retryErr)
+				}
+				assert.Nil(t, ch)
+			})
+		}
+	}
+}
+
+func TestRequestMatchingUserHistory(t *testing.T) {
+	const raw = `{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"feature","field":"first_turn","type":"boolean","op":"eq","value":false},{"source":"feature","field":"has_assistant_history","type":"boolean","op":"eq","value":true},{"source":"feature","field":"user_text_bytes","type":"integer","op":"eq","value":8},{"source":"feature","field":"last_user_text_bytes","type":"integer","op":"eq","value":5},{"source":"feature","field":"last_user_text_blocks","type":"integer","op":"eq","value":2}]}}`
+	rule, err := requestmatch.Decode([]byte(raw))
+	require.NoError(t, err)
+	const body = `{"messages":[{"role":"user","content":"中"},{"role":"assistant","content":"excluded from total"},{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"🙂"}]}]}`
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{{body, true}, {strings.Replace(body, `"中"`, `[{"type":"image"}]`, 1), false}, {`{"messages":[]}`, false}, {`{}`, false}} {
+		in := &requestmatch.Input{Body: []byte(tc.body)}
+		var steps []requestmatch.Step
+		assert.Equal(t, tc.want, rule.Root.Evaluate(in, "root", &steps))
+		if tc.want {
+			assert.Equal(t, 8, *in.MessageStats().UserTextBytes)
+		}
+	}
+	_, err = requestmatch.Decode([]byte(strings.Replace(raw, "first_turn", "unknown", 1)))
+	require.Error(t, err)
 }
 
 func TestRequestMatchingConditions(t *testing.T) {
