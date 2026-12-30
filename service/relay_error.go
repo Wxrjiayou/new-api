@@ -27,6 +27,12 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if common.ResponseBodyStarted(c) {
 		return PolicyDecision{Action: "stop", Reason: "response_already_written", Source: "system"}
 	}
+	if route := currentRoute(c); route != nil && route.continuation && (route.signed || RequestPolicy(c).SessionMode == "strict") {
+		if route.signed {
+			return PolicyDecision{Action: "stop", Reason: "signed_continuation", Source: "claude_history"}
+		}
+		return PolicyDecision{Action: "stop", Reason: "strict_session", Source: "claude_history"}
+	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource
 		if source == "" {

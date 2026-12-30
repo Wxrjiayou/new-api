@@ -46,6 +46,8 @@ type RequestPolicyState struct {
 	SelectedGroup     string
 	SessionMode       string
 	SessionModeSource string
+	historyMode       string
+	historyTTL        int
 	RuleName          string
 	Successful        bool
 	OutcomeRecorded   bool

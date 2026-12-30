@@ -79,13 +79,19 @@ type routeScope struct {
 }
 
 type requestRoute struct {
-	model      string
-	tokenGroup string
-	input      *requestmatch.Input
-	groups     map[string][]routeCandidate
-	decisions  []routeDecision
-	preferred  int
-	pinned     bool
+	model            string
+	tokenGroup       string
+	input            *requestmatch.Input
+	groups           map[string][]routeCandidate
+	decisions        []routeDecision
+	preferred        int
+	history          *claudeHistory
+	continuation     bool
+	signed           bool
+	affinityRecorded bool
+	firstSelected    int
+	historyChecked   bool
+	pinned           bool
 }
 
 const requestRouteKey = "request_matching_route"
@@ -122,6 +128,10 @@ func (r *requestRoute) add(c *gin.Context, group, name string, ch *model.Channel
 				}
 			}
 			r.input = NewMatchingInput(name, path, "", data)
+		}
+		if !r.historyChecked && rule.Root.FirstTurnOnly() {
+			r.historyChecked = true
+			r.prepareClaudeHistory(c)
 		}
 		d := routeDecision{Channel: ch.Id, Result: "matched"}
 		if !rule.Root.EvaluateForChannel(r.input, ch.Id == r.preferred, &d.Steps) {
@@ -192,6 +202,9 @@ func (r *requestRoute) batch(group string) []*model.Channel {
 	var matched bool
 	for _, item := range r.groups[group] {
 		ch := item.channel
+		if r.continuation && ch.Id == r.preferred {
+			return []*model.Channel{ch}
+		}
 		p := ch.GetPriority()
 		if len(batch) == 0 || p > priority || p == priority && item.matched && !matched {
 			batch = nil
@@ -222,7 +235,17 @@ func (r *requestRoute) pick(c *gin.Context, g string) (*model.Channel, error) {
 			}
 		}
 		if chosen == nil {
-			if r.preferred != 0 && RequestPolicy(c).SessionMode == "strict" {
+			if r.continuation && r.preferred != 0 {
+				// In auto mode the bound channel may belong to a later group.
+				for _, items := range r.groups {
+					for _, item := range items {
+						if item.channel.Id == r.preferred {
+							return nil, nil
+						}
+					}
+				}
+			}
+			if r.preferred != 0 && (r.signed || RequestPolicy(c).SessionMode == "strict") {
 				return nil, errors.New("strict_session_binding_unavailable")
 			}
 			var err error
@@ -246,6 +269,12 @@ func (r *requestRoute) pick(c *gin.Context, g string) (*model.Channel, error) {
 		}
 		if chosen.Id == r.preferred {
 			MarkChannelAffinityUsed(c, g, chosen.Id)
+			if r.history != nil && r.history.hit {
+				RequestPolicy(c).AddEvent(PolicyEvent{ChannelID: chosen.Id, Group: g, Decision: PolicyDecision{Action: "match", Reason: "affinity_continuation", Source: "claude_history"}})
+			}
+		}
+		if r.firstSelected == 0 {
+			r.firstSelected = chosen.Id
 		}
 		r.preferred = 0
 		return fresh, nil

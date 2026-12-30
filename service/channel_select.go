@@ -347,9 +347,6 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	if err := prepareRoute(c, modelName, usingGroup, preferredChannelID); err != nil {
 		return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "channel selection failed"}
 	}
-	if route := currentRoute(c); route != nil {
-		route.preferred = preferredChannelID
-	}
 	if retry.GetRetry() == 0 && !HasRequestRoute(c) {
 		if found {
 			affinityUsable := false

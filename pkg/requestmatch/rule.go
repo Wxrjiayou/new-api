@@ -491,18 +491,40 @@ func (n *Node) markSkipped(path string, steps *[]Step) {
 	}
 }
 
-// EvaluateForChannel lets a bound non-streaming Claude conversation continue
-// on its original channel. Only a mandatory top-level first_turn=true gate
-// is waived; nested expressions and all other constraints keep their meaning.
-func (n *Node) EvaluateForChannel(in *Input, preferred bool, steps *[]Step) bool {
-	continuation := false
-	if preferred && n.Op == "all" && in.Protocol == "claude_messages" && in.Prepare() {
-		stream := in.doc.Get("stream")
-		if !stream.Exists() || stream.Type == gjson.False {
-			stats := in.MessageStats()
-			continuation = stats != nil && stats.HasAssistantHistory && stats.endsWithUser
+// FirstTurnOnly reports a mandatory, top-level entry gate. A standalone
+// length limit or a first_turn predicate inside an alternative stays binding.
+func (n *Node) FirstTurnOnly() bool {
+	if n.Op != "all" {
+		return false
+	}
+	for i := range n.Children {
+		if n.Children[i].isFirstTurnGate() {
+			return true
 		}
 	}
+	return false
+}
+
+func (n *Node) isFirstTurnGate() bool {
+	return n.Source == "feature" && n.Field == "first_turn" && n.Op == "eq" && gjson.ParseBytes(n.Value).Type == gjson.True
+}
+
+// ClaudeConversation returns only validated, non-streaming messages ending in a user turn.
+func (in *Input) ClaudeConversation() gjson.Result {
+	if in.Protocol != "claude_messages" || !in.Prepare() {
+		return gjson.Result{}
+	}
+	if stream := in.doc.Get("stream"); stream.Exists() && stream.Type != gjson.False {
+		return gjson.Result{}
+	}
+	if stats := in.MessageStats(); stats == nil || !stats.endsWithUser {
+		return gjson.Result{}
+	}
+	return in.doc.Get("messages")
+}
+
+func (n *Node) EvaluateForChannel(in *Input, preferred bool, steps *[]Step) bool {
+	continuation := preferred && n.FirstTurnOnly() && in.ClaudeConversation().Exists() && in.MessageStats().HasAssistantHistory
 	return n.evaluate(in, "root", steps, continuation)
 }
 
@@ -527,7 +549,7 @@ func (n *Node) evaluate(in *Input, path string, steps *[]Step, continuation bool
 				continue
 			}
 			child := &n.Children[i]
-			if continuation && child.Source == "feature" && child.Field == "first_turn" && child.Op == "eq" && gjson.ParseBytes(child.Value).Type == gjson.True {
+			if continuation && (child.isFirstTurnGate() || (child.Source == "feature" && child.Field == "last_user_text_bytes" && (child.Op == "lte" || child.Op == "lt"))) {
 				*steps = append(*steps, Step{Path: p, Result: "skipped", Reason: "affinity_continuation"})
 				continue
 			}

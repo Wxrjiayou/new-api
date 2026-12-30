@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/requestmatch"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -477,12 +478,16 @@ func TestRequestMatchingNonStreamContinuationAffinity(t *testing.T) {
 	model.InitChannelCache()
 	const first = `{"role":"user","content":"Count subsets summing to 37."}`
 	const history = first + `,{"role":"assistant","content":[{"type":"thinking","thinking":"work","signature":"fixture"},{"type":"text","text":"3"}]},{"role":"user","content":"Now repeat for a sum of 35. Give only the count."}`
+	userID := 701
+	tokenID := 45
 	selectFor := func(messages, extra string) (*gin.Context, int) {
 		t.Helper()
 		body := `{"model":"` + name + `","thinking":{"type":"adaptive","display":"summarized"},"max_tokens":4096,` + extra + `"messages":[` + messages + `]}`
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
 		c.Request.Header.Set("Content-Type", "application/json")
+		common.SetContextKey(c, constant.ContextKeyUserId, userID)
+		common.SetContextKey(c, constant.ContextKeyTokenId, tokenID)
 		ch, _, err := SelectChannelForRequest(c, name, &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name})
 		require.Nil(t, err)
 		require.NotNil(t, ch)
@@ -507,9 +512,60 @@ func TestRequestMatchingNonStreamContinuationAffinity(t *testing.T) {
 	assert.Equal(t, 2, got)
 	_, got = selectFor(history, `"stream":false,`)
 	assert.Equal(t, 2, got)
-	_, got = selectFor(history+`,{"role":"user","content":"`+strings.Repeat("x", 2049)+`"}`, session)
-	assert.Equal(t, 2, got)
+	long := strings.Replace(history, "Now repeat", strings.Repeat("x", 2049), 1)
+	_, got = selectFor(long, session)
+	assert.Equal(t, 4, got, "the length limit is for new conversations")
+	_, got = selectFor(`{"role":"user","content":"`+strings.Repeat("x", 2049)+`"}`, session)
+	assert.Equal(t, 2, got, "long first turns still use the fallback")
 	RecordChannelAffinity(c, 2)
 	_, got = selectFor(history, session)
 	assert.Equal(t, 2, got)
+
+	const reply = `{"content":[{"thinking":"work","signature":"fixture","type":"thinking"},{"text":"3","type":"text"}]}`
+	firstCtx, firstID := selectFor(first, `"stream":false,`)
+	require.Equal(t, 4, firstID)
+	common.SetContextKey(firstCtx, constant.ContextKeyChannelId, firstID)
+	RecordClaudeConversation(firstCtx, []byte(reply))
+	next, id := selectFor(long, `"system":"different","tools":[],`)
+	require.Equal(t, 4, id, "signed history without metadata must survive immediate follow-up")
+	assert.Equal(t, "stop", DecideRelayRetry(next, types.NewErrorWithStatusCode(fmt.Errorf("busy"), types.ErrorCodeBadResponseStatusCode, 503), 1).Action)
+	_, id = selectFor(history, session)
+	assert.Equal(t, 4, id, "exact history outranks conflicting metadata")
+	_, id = selectFor(history, `"stream":true,`)
+	assert.Equal(t, 2, id)
+	_, id = selectFor(strings.Replace(history, "fixture", "changed", 1), "")
+	assert.Equal(t, 2, id)
+	userID++
+	_, id = selectFor(history, "")
+	assert.Equal(t, 2, id, "history must not cross users")
+	userID--
+	tokenID++
+	_, id = selectFor(history, "")
+	assert.Equal(t, 2, id, "history must not cross tokens")
+	tokenID--
+	common.SetContextKey(next, constant.ContextKeyChannelId, 4)
+	RecordClaudeConversation(next, []byte(`{"content":[{"type":"text","text":"four"}]}`))
+	_, id = selectFor(long+`,{"role":"assistant","content":"four"},{"role":"user","content":"again"}`, "")
+	assert.Equal(t, 4, id, "a text-only third turn can use the string shorthand")
+	const other = `{"role":"user","content":"fallback example"}`
+	retryCtx, _ := selectFor(other, "")
+	fallback, _, err := CacheGetRandomSatisfiedChannel(&RetryParam{Ctx: retryCtx, TokenGroup: "default", ModelName: name, Retry: common.GetPointer(1)})
+	require.NoError(t, err)
+	require.NotNil(t, fallback)
+	require.Equal(t, 2, fallback.Id)
+	common.SetContextKey(retryCtx, constant.ContextKeyChannelId, fallback.Id)
+	RecordClaudeConversation(retryCtx, []byte(`{"content":[{"type":"text","text":"ok"}]}`))
+	RecordChannelAffinity(c, 4)
+	_, id = selectFor(other+`,{"role":"assistant","content":"ok"},{"role":"user","content":"next"}`, session)
+	assert.Equal(t, 2, id, "record the successful retry channel, not the first attempt")
+
+	const instant = `"metadata":{"user_id":"test-immediate-nonstream"},`
+	immediate, firstID := selectFor(first, instant)
+	common.SetContextKey(immediate, constant.ContextKeyChannelId, firstID)
+	RecordClaudeConversation(immediate, []byte(`{"content":[{"type":"text","text":"instant"}]}`))
+	_, id = selectFor(strings.Replace(history, "fixture", "different", 1), instant)
+	assert.Equal(t, 4, id, "metadata is available before middleware returns")
+	require.Positive(t, ClearChannelAffinityCacheAll())
+	_, id = selectFor(history, "")
+	assert.Equal(t, 2, id, "clearing affinity must clear history as well")
 }
