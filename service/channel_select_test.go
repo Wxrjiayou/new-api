@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/requestmatch"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -432,7 +433,7 @@ func TestRequestMatchingScopeChangeAndShortCircuit(t *testing.T) {
 	c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"opus","stream":true,"prompt":"do-not-log"}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	param := &RetryParam{Ctx: c, TokenGroup: "first", ModelName: "opus"}
-	require.NoError(t, prepareRoute(c, param.ModelName, param.TokenGroup))
+	require.NoError(t, prepareRoute(c, param.ModelName, param.TokenGroup, 0))
 	param.TokenGroup = "second"
 	selected, _, err := CacheGetRandomSatisfiedChannel(param)
 	require.NoError(t, err)
@@ -449,4 +450,66 @@ func TestRequestMatchingScopeChangeAndShortCircuit(t *testing.T) {
 	param.ModelName = "different"
 	_, _, err = CacheGetRandomSatisfiedChannel(param)
 	require.Error(t, err)
+}
+
+func TestRequestMatchingNonStreamContinuationAffinity(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	affinity := operation_setting.GetChannelAffinitySetting()
+	saved := *affinity
+	t.Cleanup(func() { *affinity = saved })
+	*affinity = operation_setting.ChannelAffinitySetting{
+		Enabled: true, DefaultTTLSeconds: 60, MaxEntries: 100,
+		Rules: []operation_setting.ChannelAffinityRule{{
+			ModelRegex: []string{"^claude-.*$"}, PathRegex: []string{"/v1/messages"}, Name: "continuation", SessionMode: "strict", IncludeUsingGroup: true, IncludeModelName: true,
+			KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "gjson", Path: "metadata.user_id"}},
+		}},
+	}
+	const name = "claude-opus-5-6"
+	const setting = `{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"request","field":"protocol","type":"string","op":"eq","value":"claude_messages"},{"op":"any","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false},{"source":"body","field":"stream","op":"absent"}]},{"source":"feature","field":"first_turn","type":"boolean","op":"eq","value":true},{"source":"feature","field":"last_user_text_bytes","type":"integer","op":"lte","value":2048}]}}}`
+	for _, id := range []int{2, 4} {
+		ch := &model.Channel{Id: id, Name: fmt.Sprint(id), Type: constant.ChannelTypeAnthropic, Key: "fixture", Group: "default", Models: name, Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(0))}
+		if id == 4 {
+			ch.Setting = common.GetPointer(setting)
+		}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: name, ChannelId: id, Enabled: true, Priority: ch.Priority}).Error)
+	}
+	model.InitChannelCache()
+	const first = `{"role":"user","content":"Count subsets summing to 37."}`
+	const history = first + `,{"role":"assistant","content":[{"type":"thinking","thinking":"work","signature":"fixture"},{"type":"text","text":"3"}]},{"role":"user","content":"Now repeat for a sum of 35. Give only the count."}`
+	selectFor := func(messages, extra string) (*gin.Context, int) {
+		t.Helper()
+		body := `{"model":"` + name + `","thinking":{"type":"adaptive","display":"summarized"},"max_tokens":4096,` + extra + `"messages":[` + messages + `]}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		ch, _, err := SelectChannelForRequest(c, name, &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name})
+		require.Nil(t, err)
+		require.NotNil(t, ch)
+		return c, ch.Id
+	}
+	const session = `"metadata":{"user_id":"test-nonstream-continuation"},`
+	c, id := selectFor(first, session+`"stream":false,`)
+	require.Equal(t, 4, id)
+	RecordChannelAffinity(c, id)
+	t.Cleanup(func() { ClearCurrentChannelAffinityCache(c) })
+	preferred, found := GetPreferredChannelByAffinity(c, name, "default")
+	require.True(t, found)
+	require.Equal(t, 4, preferred)
+	for _, mode := range []string{"strict", "prefer"} {
+		affinity.Rules[0].SessionMode = mode
+		for _, extra := range []string{session + `"stream":false,`, session} {
+			_, got := selectFor(history, extra)
+			assert.Equal(t, 4, got, mode)
+		}
+	}
+	_, got := selectFor(history, session+`"stream":true,`)
+	assert.Equal(t, 2, got)
+	_, got = selectFor(history, `"stream":false,`)
+	assert.Equal(t, 2, got)
+	_, got = selectFor(history+`,{"role":"user","content":"`+strings.Repeat("x", 2049)+`"}`, session)
+	assert.Equal(t, 2, got)
+	RecordChannelAffinity(c, 2)
+	_, got = selectFor(history, session)
+	assert.Equal(t, 2, got)
 }

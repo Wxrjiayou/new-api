@@ -124,7 +124,7 @@ func (r *requestRoute) add(c *gin.Context, group, name string, ch *model.Channel
 			r.input = NewMatchingInput(name, path, "", data)
 		}
 		d := routeDecision{Channel: ch.Id, Result: "matched"}
-		if !rule.Root.Evaluate(r.input, "root", &d.Steps) {
+		if !rule.Root.EvaluateForChannel(r.input, ch.Id == r.preferred, &d.Steps) {
 			d.Result = "excluded"
 		}
 		r.decisions = append(r.decisions, d)
@@ -135,7 +135,7 @@ func (r *requestRoute) add(c *gin.Context, group, name string, ch *model.Channel
 	r.groups[group] = append(r.groups[group], routeCandidate{ch, matched})
 }
 
-func prepareRoute(c *gin.Context, name, group string) error {
+func prepareRoute(c *gin.Context, name, group string, preferred int) error {
 	scope := routeScope{name, group}
 	if active := currentRoute(c); active != nil {
 		if active.pinned || active.model == name && (active.tokenGroup == group || active.tokenGroup == "auto" && active.groups[group] != nil) {
@@ -150,7 +150,7 @@ func prepareRoute(c *gin.Context, name, group string) error {
 	if group == "auto" {
 		groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 	}
-	route := &requestRoute{model: name, tokenGroup: group, groups: map[string][]routeCandidate{}}
+	route := &requestRoute{model: name, tokenGroup: group, preferred: preferred, groups: map[string][]routeCandidate{}}
 	classified := map[int]routeCandidate{}
 	seen := map[string]bool{}
 	for _, g := range groups {

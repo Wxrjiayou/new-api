@@ -224,6 +224,7 @@ func unique(v gjson.Result, depth int, keys map[string]bool) bool {
 // MessageStats counts decoded UTF-8 bytes, excluding JSON framing and non-user roles.
 // Nil means a metric cannot be established; it must not compare as zero or false.
 type MessageStats struct {
+	endsWithUser        bool
 	UserTextBytes       *int `json:"user_text_bytes,omitempty"`
 	LastUserTextBytes   *int `json:"last_user_text_bytes,omitempty"`
 	LastUserTextBlocks  *int `json:"last_user_text_blocks,omitempty"`
@@ -276,7 +277,9 @@ func (in *Input) MessageStats() *MessageStats {
 			valid = false
 			return false
 		}
-		switch m.Get("role").Str {
+		role := m.Get("role").Str
+		stats.endsWithUser = role == "user"
+		switch role {
 		case "assistant":
 			stats.HasAssistantHistory = true
 		case "system", "developer", "tool": // Non-user messages disqualify a single-message first turn.
@@ -488,7 +491,26 @@ func (n *Node) markSkipped(path string, steps *[]Step) {
 	}
 }
 
+// EvaluateForChannel lets a bound non-streaming Claude conversation continue
+// on its original channel. Only a mandatory top-level first_turn=true gate
+// is waived; nested expressions and all other constraints keep their meaning.
+func (n *Node) EvaluateForChannel(in *Input, preferred bool, steps *[]Step) bool {
+	continuation := false
+	if preferred && n.Op == "all" && in.Protocol == "claude_messages" && in.Prepare() {
+		stream := in.doc.Get("stream")
+		if !stream.Exists() || stream.Type == gjson.False {
+			stats := in.MessageStats()
+			continuation = stats != nil && stats.HasAssistantHistory && stats.endsWithUser
+		}
+	}
+	return n.evaluate(in, "root", steps, continuation)
+}
+
 func (n *Node) Evaluate(in *Input, path string, steps *[]Step) bool {
+	return n.evaluate(in, path, steps, false)
+}
+
+func (n *Node) evaluate(in *Input, path string, steps *[]Step, continuation bool) bool {
 	idx := len(*steps)
 	*steps = append(*steps, Step{Path: path})
 	var ok bool
@@ -504,7 +526,12 @@ func (n *Node) Evaluate(in *Input, path string, steps *[]Step) bool {
 				n.Children[i].markSkipped(p, steps)
 				continue
 			}
-			ok = n.Children[i].Evaluate(in, p, steps)
+			child := &n.Children[i]
+			if continuation && child.Source == "feature" && child.Field == "first_turn" && child.Op == "eq" && gjson.ParseBytes(child.Value).Type == gjson.True {
+				*steps = append(*steps, Step{Path: p, Result: "skipped", Reason: "affinity_continuation"})
+				continue
+			}
+			ok = child.Evaluate(in, p, steps)
 		}
 	}
 	if ok {
