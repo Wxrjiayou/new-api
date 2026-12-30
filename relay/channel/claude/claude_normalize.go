@@ -620,7 +620,7 @@ func shouldNormalizeTools(info *relaycommon.RelayInfo) bool {
 	if info == nil || info.ChannelMeta == nil {
 		return false
 	}
-	return info.ChannelSetting.NormalizeClaudeTools || info.ChannelSetting.ForceClaudeFormat || info.ChannelSetting.ForceBedrockFormat
+	return info.ChannelSetting.NormalizeClaudeTools || info.ChannelSetting.ForceClaudeFormat
 }
 
 func shouldBedrockFormat(info *relaycommon.RelayInfo) bool {

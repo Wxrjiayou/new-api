@@ -474,6 +474,14 @@ func TestBedrockSignatureLookupUnavailable(t *testing.T) {
 	require.NotNil(t, failure)
 	assert.Equal(t, http.StatusServiceUnavailable, failure.StatusCode)
 	assert.Empty(t, contacted, "incompatible passthrough must not send gateway signatures")
+
+	// Formatting alone must not require signature mapping, even on passthrough.
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ForceBedrockFormat: true})
+	info = &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, OriginModelName: request.Model, Request: request, RequestURLPath: c.Request.URL.Path, IsStream: true}
+	failure = ClaudeHelper(c, info)
+	require.NotNil(t, failure)
+	assert.Equal(t, http.StatusBadRequest, failure.StatusCode)
+	assert.Len(t, contacted, 1, "format-only passthrough should reach the upstream")
 }
 
 // Check the HTTP boundary of a follow-up turn. No real provider credentials,

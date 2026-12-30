@@ -759,7 +759,7 @@ func TestBedrockStreamSignatureRoundTrip(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-6", ChannelSetting: dto.ChannelSettings{ForceBedrockFormat: true}}}
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-6", ChannelSetting: dto.ChannelSettings{ForceBedrockFormat: true, AWSBClaudeSignature: true}}}
 	body := strings.Join([]string{
 		`data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":12,"output_tokens":1}}}`,
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
@@ -853,7 +853,7 @@ func TestBedrockSDKHistory(t *testing.T) {
 		tools   bool
 	}{
 		{"000", sigProfileNone, false}, {"001", sigProfileNone, true}, {"010", sigProfileAWSB, false}, {"011", sigProfileAWSB, true},
-		{"100", sigProfileAWSB, true}, {"101", sigProfileAWSB, true}, {"110", sigProfileAWSB, true}, {"111", sigProfileAWSB, true},
+		{"100", sigProfileNone, false}, {"101", sigProfileNone, true}, {"110", sigProfileAWSB, false}, {"111", sigProfileAWSB, true},
 	} {
 		t.Run(tc.cfg, func(t *testing.T) {
 			var req dto.ClaudeRequest
@@ -874,7 +874,15 @@ func TestBedrockSDKHistory(t *testing.T) {
 			assert.JSONEq(t, want, gjson.GetBytes(body, "messages.1.content").Raw)
 			assert.JSONEq(t, gjson.Get(raw, "messages.2").Raw, gjson.GetBytes(body, "messages.2").Raw)
 			assert.Equal(t, tc.profile, signatureProfile(info))
-			assert.Equal(t, tc.tools, shouldNormalizeTools(info))
+			req.Tools = []any{map[string]any{"type": "web_search_20250305", "name": "web_search"}}
+			_, toolErr := (&Adaptor{}).ConvertClaudeRequest(c, info, &req)
+			if tc.tools {
+				var apiErr *types.NewAPIError
+				require.ErrorAs(t, toolErr, &apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			} else {
+				require.NoError(t, toolErr)
+			}
 			assert.Equal(t, settings, info.ChannelSetting)
 		})
 	}
@@ -914,7 +922,7 @@ func TestBedrockIncompleteSignature(t *testing.T) {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-6", ChannelSetting: dto.ChannelSettings{ForceBedrockFormat: true}}}
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-6", ChannelSetting: dto.ChannelSettings{ForceBedrockFormat: true, AWSBClaudeSignature: true}}}
 			body := start + `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + awsbFixtureSonnet46 + `"}}` + "\n\n" + tc.tail
 			_, apiErr := ClaudeStreamHandler(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, info)
 			require.Nil(t, apiErr)

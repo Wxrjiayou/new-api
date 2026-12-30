@@ -1727,7 +1727,7 @@ test.each([
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
-    // Save, reopen and save unchanged, then reopen and turn the master off.
+    // Save, reopen and save unchanged, then turn Bedrock formatting off.
     for (const [index, force] of [true, true, false].entries()) {
       const view = render(<ConfigurationHarness currentRow={editingChannel} />)
       await screen.findByDisplayValue('Existing channel')
@@ -1745,19 +1745,11 @@ test.each([
       if (master.getAttribute('aria-checked') !== String(force)) {
         await user.click(master)
       }
-      if (force) {
-        for (const toggle of [alignment, normalization]) {
-          expect(toggle).toBeChecked()
-          expect(toggle).toHaveAttribute('aria-disabled', 'true')
-          expect(toggle).toHaveAccessibleDescription(/Force Bedrock Format/)
-        }
-      } else {
-        expect(alignment).toHaveAttribute('aria-checked', String(signature))
-        expect(normalization).toHaveAttribute('aria-checked', String(tools))
-        for (const toggle of [alignment, normalization]) {
-          expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
-          expect(toggle).not.toHaveAccessibleDescription(/Force Bedrock Format/)
-        }
+      expect(alignment).toHaveAttribute('aria-checked', String(signature))
+      expect(normalization).toHaveAttribute('aria-checked', String(tools))
+      for (const toggle of [alignment, normalization]) {
+        expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+        expect(toggle).not.toHaveAccessibleDescription(/Force Bedrock Format/)
       }
       await user.click(screen.getByRole('button', { name: 'Update Channel' }))
       await waitFor(() => expect(put).toHaveBeenCalledTimes(index + 1))
@@ -1796,7 +1788,7 @@ test('turning off Bedrock leaves tool normalization locked only while Force Clau
   expect(tools).not.toHaveAttribute('aria-disabled', 'true')
 })
 
-test('Force Bedrock Format flags both conflicts without clearing legacy settings', async () => {
+test('Bedrock format allows passthrough and only explicit signature settings conflict', async () => {
   editingChannel = {
     ...editingChannel,
     type: 14,
@@ -1816,6 +1808,13 @@ test('Force Bedrock Format flags both conflicts without clearing legacy settings
   const processing = within(
     screen.getByRole('group', { name: 'Request processing' })
   )
+  expect(processing.getByRole('alert')).not.toHaveTextContent(
+    /official API signature/i
+  )
+  const alignment = processing.getByRole('switch', {
+    name: 'Align Claude thinking signatures with Bedrock',
+  })
+  await user.click(alignment)
   const warning = processing.getByRole('alert')
   expect(warning).toHaveTextContent(/official API signature/i)
   expect(warning).toHaveTextContent(/Pass Through Body/)
@@ -1832,7 +1831,8 @@ test('Force Bedrock Format flags both conflicts without clearing legacy settings
   await user.click(official)
   expect(warning).not.toHaveTextContent(/official API signature/i)
   expect(warning).toHaveTextContent(/Pass Through Body/)
-  await user.click(passthrough)
+  await user.click(alignment)
+  expect(passthrough).toBeChecked()
   expect(processing.queryByRole('alert')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1))

@@ -78,7 +78,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
 	// Channel validation forbids this combination, but the global setting can
 	// still enable passthrough and bypass signature restoration on later turns.
-	if passThrough && (info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.ForceBedrockFormat) {
+	if passThrough && info.ChannelSetting.AWSBClaudeSignature {
 		return types.WithClaudeError(types.ClaudeError{Type: "overloaded_error", Message: "Bedrock signature mapping requires request body conversion"}, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 	}
 	if !passThrough &&
@@ -135,7 +135,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		jsonData, sigRestore := claude.RestoreAWSClaudeSignatureIDs(jsonData)
 		// Never send an unresolved gateway signature to the upstream. A cache
 		// outage is temporary, not a validation failure on the client's part.
-		if sigRestore.LookupFailed && (info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.ForceBedrockFormat) {
+		if sigRestore.LookupFailed && info.ChannelSetting.AWSBClaudeSignature {
 			return types.WithClaudeError(types.ClaudeError{Type: "overloaded_error", Message: "Thinking signature lookup unavailable"}, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 		if sigRestore.Seen() {
@@ -154,7 +154,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return types.NewErrorWithStatusCode(err,
 				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		if info.ChannelSetting.OfficialClaudeSignature || info.ChannelSetting.AWSBClaudeSignature || info.ChannelSetting.ForceBedrockFormat {
+		if info.ChannelSetting.OfficialClaudeSignature || info.ChannelSetting.AWSBClaudeSignature {
 			if digest := claude.SignaturePrefixDigest(jsonData, -1); len(digest) > 0 {
 				common.SetContextKey(c, constant.ContextKeyClaudeSigPrefixDigest, digest)
 			}

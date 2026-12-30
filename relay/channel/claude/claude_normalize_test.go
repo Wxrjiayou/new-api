@@ -1506,7 +1506,7 @@ func TestSignatureProfileSelection(t *testing.T) {
 	}{
 		{"redis disabled", false, `{"official_claude_signature":true}`, sigProfileNone},
 		{"official wins over awsb on legacy data", true, `{"official_claude_signature":true,"awsb_claude_signature":true}`, sigProfileOfficial},
-		{"bedrock alone", true, `{"force_bedrock_format":true}`, sigProfileAWSB},
+		{"bedrock alone", true, `{"force_bedrock_format":true}`, sigProfileNone},
 		{"awsb selected", true, `{"awsb_claude_signature":true}`, sigProfileAWSB},
 		{"official selected", true, `{"official_claude_signature":true}`, sigProfileOfficial},
 		{"none set", true, `{}`, sigProfileNone},
@@ -1904,6 +1904,7 @@ func TestBedrockInputParameters(t *testing.T) {
 				Request:     &request, RelayFormat: types.RelayFormatClaude, IsStream: true,
 			}
 			info.ChannelSetting.ForceBedrockFormat = true
+			info.ChannelSetting.NormalizeClaudeTools = true
 			converted, err := (&Adaptor{}).ConvertClaudeRequest(c, info, &request)
 			if tc.rejected {
 				var apiErr *types.NewAPIError

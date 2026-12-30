@@ -673,16 +673,7 @@ export function ChannelMutateDrawer({
   const currentProxy = formValues.proxy
   const currentHttpProtocol = formValues.http_protocol
   const currentForceClaudeFormat = formValues.force_claude_format
-  const forceBedrock = formValues.force_bedrock_format === true
-  const forceTools = forceBedrock || currentForceClaudeFormat === true
-  const bedrockSignature = forceBedrock || formValues.awsb_claude_signature
-  const bedrockLockReason = forceBedrock && (
-    <span className='text-foreground block font-medium'>
-      {t(
-        'Force Bedrock Format keeps this option on. Turn it off to restore your preference.'
-      )}
-    </span>
-  )
+  const bedrockSignature = formValues.awsb_claude_signature
   const signatureConflicts: string[] = []
   if (currentType === 14) {
     if (bedrockSignature && formValues.official_claude_signature) {
@@ -2254,7 +2245,6 @@ export function ChannelMutateDrawer({
                 {t('Align Claude thinking signatures with Bedrock')}
               </FormLabel>
               <FormDescription>
-                {bedrockLockReason}
                 {t(
                   'Issues fresh thinking signatures in the Bedrock-observed shape and restores the originals on the way back. Requires Redis. Cannot be combined with body passthrough. Covers 4.x and 5-series models; newer no-header formats pass through unchanged.'
                 )}
@@ -2262,8 +2252,8 @@ export function ChannelMutateDrawer({
             </div>
             <FormControl>
               <Switch
-                disabled={sensitiveLocked || forceBedrock}
-                checked={forceBedrock || field.value === true}
+                disabled={sensitiveLocked}
+                checked={field.value === true}
                 onCheckedChange={field.onChange}
               />
             </FormControl>
@@ -2328,7 +2318,6 @@ export function ChannelMutateDrawer({
             <div className='space-y-0.5'>
               <FormLabel>{t('Normalize Claude Tools')}</FormLabel>
               <FormDescription>
-                {bedrockLockReason}
                 {t(
                   'Reject server-side tools unsupported by Bedrock (web_search, code_execution, etc.)'
                 )}
@@ -2336,8 +2325,8 @@ export function ChannelMutateDrawer({
             </div>
             <FormControl>
               <Switch
-                disabled={sensitiveLocked || forceTools}
-                checked={forceTools || field.value === true}
+                disabled={sensitiveLocked || currentForceClaudeFormat}
+                checked={field.value || currentForceClaudeFormat}
                 onCheckedChange={field.onChange}
               />
             </FormControl>
