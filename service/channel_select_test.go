@@ -2,10 +2,18 @@ package service
 
 import (
 	"fmt"
+	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/requestmatch"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,4 +216,356 @@ export function parseTaskResult() { return {}; }
 	require.Len(t, filters, 1)
 	assert.Equal(t, "route-alpha", filters[0].TaskPluginKey)
 	assert.Equal(t, []string{"route-alpha", "route-beta"}, filters[0].TaskPluginKeys)
+}
+
+func TestRequestMatchingAWSBFirstTurn(t *testing.T) {
+	tree, err := os.ReadFile("../web/src/features/channels/lib/awsb-first-turn.json")
+	require.NoError(t, err)
+	rule, err := requestmatch.Decode([]byte(`{"version":1,"enabled":true,"scope":{"mode":"all"},"root":` + string(tree) + "}"))
+	require.NoError(t, err)
+	const base = `{"model":"claude-sonnet-4-6","stream":false,"max_tokens":4096,"thinking":{"type":"adaptive","display":"summarized"},"messages":[{"role":"user","content":"hi"}]}`
+	for _, tc := range []struct {
+		name, from, to string
+		want           bool
+	}{
+		{"baseline", `"hi"`, `"hi"`, true},
+		{"invalid stream", `"stream":false`, `"stream":"false"`, false},
+		{"stream", `"stream":false`, `"stream":true`, false},
+		{"no stream", `"stream":false,`, "", true},
+		{"1023", "4096", "1023", false}, {"1024", "4096", "1024", true},
+		{"mixed 2048", `"hi"`, `"` + strings.Repeat("中", 682) + "xy" + `"`, true},
+		{"mixed 2049", `"hi"`, `"` + strings.Repeat("中", 683) + `"`, false},
+		{"escaped 2048", `"hi"`, `"` + strings.Repeat(`\u4e2d`, 682) + "xy" + `"`, true},
+		{"emoji 2049", `"hi"`, `"` + strings.Repeat("🙂", 512) + "x" + `"`, false},
+		{"one block", `"hi"`, `[{"type":"text","text":"hi"}]`, true},
+		{"two blocks", `"hi"`, `[{"type":"text","text":"h"},{"type":"text","text":"i"}]`, false},
+		{"mixed content", `"hi"`, `[{"type":"text","text":"hi"},{"type":"image"}]`, false},
+		{"cache", `"hi"`, `[{"type":"text","text":"hi","cache_control":{}}]`, false},
+		{"empty tools", `"stream"`, `"tools":[],"stream"`, true},
+		{"null tools", `"stream"`, `"tools":null,"stream"`, false},
+		{"tools", `"stream"`, `"tools":[{}],"stream"`, false},
+		{"system", `"stream"`, `"system":"a","stream"`, false},
+		{"adaptive absent", `,"display":"summarized"`, "", false},
+		{"enabled absent", `"adaptive","display":"summarized"`, `"enabled"`, true},
+		{"enabled summarized", `"adaptive"`, `"enabled"`, true},
+		{"enabled omitted", `"adaptive","display":"summarized"`, `"enabled","display":"omitted"`, false},
+		{"history", `"messages":[`, `"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},`, false},
+		{"invalid text", `"hi"`, `null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, 1, strings.Count(base, tc.from))
+			body := strings.Replace(base, tc.from, tc.to, 1)
+			in := NewMatchingInput("claude-sonnet-4-6", "/v1/messages", "", []byte(body))
+			var steps []requestmatch.Step
+			assert.Equal(t, tc.want, rule.Root.Evaluate(in, "root", &steps))
+			assert.Nil(t, in.Tokens)
+		})
+	}
+	for _, pair := range [][2]string{{"other", "/v1/messages"}, {"claude-sonnet-4-6", "/v1/chat/completions"}} {
+		var steps []requestmatch.Step
+		assert.False(t, rule.Root.Evaluate(NewMatchingInput(pair[0], pair[1], "", []byte(base)), "root", &steps))
+	}
+}
+
+func TestRequestMatchingAWSBSelection(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	tree, err := os.ReadFile("../web/src/features/channels/lib/awsb-first-turn.json")
+	require.NoError(t, err)
+	const name = "claude-sonnet-4-6"
+	for _, id := range []int{1, 2} {
+		ch := &model.Channel{Id: id, Name: fmt.Sprint(id), Type: 1, Key: "fixture", Group: "default", Models: name, Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(10))}
+		if id == 2 {
+			ch.Setting = common.GetPointer(`{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"selected","models":["claude-sonnet-4-6"]},"root":` + string(tree) + "}}")
+		}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: name, ChannelId: id, Enabled: true, Priority: ch.Priority}).Error)
+	}
+	model.InitChannelCache()
+	for _, cache := range []bool{false, true} {
+		common.MemoryCacheEnabled = cache
+		for _, tc := range []struct {
+			size int
+			want []int
+		}{{2048, []int{2, 1}}, {2049, []int{1}}} {
+			t.Run(fmt.Sprintf("cache=%t/bytes=%d", cache, tc.size), func(t *testing.T) {
+				body := fmt.Sprintf(`{"model":"%s","max_tokens":4096,"thinking":{"type":"adaptive","display":"summarized"},"messages":[{"role":"user","content":"%s"}]}`, name, strings.Repeat("x", tc.size))
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				param := &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name}
+				ch, _, selErr := SelectChannelForRequest(c, name, param)
+				require.Nil(t, selErr)
+				for _, id := range tc.want {
+					require.NotNil(t, ch)
+					require.Equal(t, id, ch.Id)
+					AppendUsedChannel(c, ch.Id)
+					param.IncreaseRetry()
+					var retryErr error
+					ch, _, retryErr = CacheGetRandomSatisfiedChannel(param)
+					require.NoError(t, retryErr)
+				}
+				assert.Nil(t, ch)
+			})
+		}
+	}
+}
+
+func TestRequestMatchingUserHistory(t *testing.T) {
+	const raw = `{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"feature","field":"first_turn","type":"boolean","op":"eq","value":false},{"source":"feature","field":"has_assistant_history","type":"boolean","op":"eq","value":true},{"source":"feature","field":"user_text_bytes","type":"integer","op":"eq","value":8},{"source":"feature","field":"last_user_text_bytes","type":"integer","op":"eq","value":5},{"source":"feature","field":"last_user_text_blocks","type":"integer","op":"eq","value":2}]}}`
+	rule, err := requestmatch.Decode([]byte(raw))
+	require.NoError(t, err)
+	const body = `{"messages":[{"role":"user","content":"中"},{"role":"assistant","content":"excluded from total"},{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"🙂"}]}]}`
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{{body, true}, {strings.Replace(body, `"中"`, `[{"type":"image"}]`, 1), false}, {`{"messages":[]}`, false}, {`{}`, false}} {
+		in := &requestmatch.Input{Body: []byte(tc.body)}
+		var steps []requestmatch.Step
+		assert.Equal(t, tc.want, rule.Root.Evaluate(in, "root", &steps))
+		if tc.want {
+			assert.Equal(t, 8, *in.MessageStats().UserTextBytes)
+		}
+	}
+	_, err = requestmatch.Decode([]byte(strings.Replace(raw, "first_turn", "unknown", 1)))
+	require.Error(t, err)
+}
+
+func TestRequestMatchingConditions(t *testing.T) {
+	const raw = `{"version":1,"enabled":true,"scope":{"mode":"selected","models":["opus"]},"root":{"op":"all","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false},{"source":"body","field":"max_tokens","type":"number","op":"gte","value":1024},{"op":"any","children":[{"source":"body","field":"thinking.type","type":"string","op":"eq","value":"enabled"},{"source":"body","field":"thinking.display","type":"string","op":"eq","value":"summarized"}]},{"source":"body","field":"tools","op":"absent"},{"source":"body","field":"cache_control","op":"absent_recursive"},{"source":"body","field":"messages.0.role","type":"string","op":"ne","value":"assistant"},{"source":"feature","field":"input_tokens","type":"integer","op":"lte","value":78}]}}`
+	r, err := requestmatch.Decode([]byte(raw))
+	require.NoError(t, err)
+	assert.True(t, r.Applies("opus"))
+	assert.False(t, r.Applies("other"))
+	const body = `{"stream":false,"max_tokens":1024,"thinking":{"type":"enabled"},"messages":[{"role":"user","content":"cache_control"}]}`
+	for _, tc := range []struct {
+		before, after string
+		count         int
+		want          bool
+		calls         int
+	}{
+		{"false", "false", 78, true, 1}, {"false", "true", 78, false, 0}, {"false", `"false"`, 78, false, 0}, {"false", `true,"stream":false`, 78, false, 0}, {"1024", "1023", 78, false, 0}, {"1024", `1024,"tools":null`, 78, false, 0}, {"1024", `1024,"tools":[]`, 78, false, 0}, {`"type":"enabled"`, `"display":"summarized"`, 77, true, 1}, {`"role"`, `"other"`, 78, false, 0}, {`"content"`, `"cache_control"`, 78, false, 0}, {"1024", "1025", 79, false, 1}, {"1024", "1025", -1, false, 1},
+	} {
+		calls := 0
+		in := &requestmatch.Input{Body: []byte(strings.Replace(body, tc.before, tc.after, 1)), Estimate: func() (int, bool) { calls++; return tc.count, tc.count >= 0 }}
+		for range 2 {
+			var steps []requestmatch.Step
+			assert.Equal(t, tc.want, r.Root.Evaluate(in, "root", &steps), tc.after)
+		}
+		assert.Equal(t, tc.calls, calls, tc.after)
+	}
+	for _, bad := range []string{`{}`, strings.Replace(raw, `"version":1`, `"version":2`, 1), strings.Replace(raw, `"gte"`, `"bad"`, 1), strings.Replace(raw, `["opus"]`, `[]`, 1)} {
+		_, err = requestmatch.Decode([]byte(bad))
+		require.Error(t, err)
+	}
+	original := `{"request_matching":` + raw + `}`
+	next := `{"force_format":true}`
+	require.NoError(t, model.PreserveRequestMatching(&original, &next))
+	assert.JSONEq(t, `{"force_format":true,"request_matching":`+raw+`}`, next)
+}
+
+func TestRequestMatchingSelection(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	var version string
+	require.NoError(t, db.Raw("SELECT sqlite_version()").Scan(&version).Error)
+	t.Log("SQLite", version)
+	special := `{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false}]}}}`
+	for i, p := range []int64{10, 10, 10, 5, 5, 20} {
+		ch := &model.Channel{Id: i + 1, Name: fmt.Sprint(i + 1), Type: 1, Key: "fixture", Group: "default", Models: "opus", Status: common.ChannelStatusEnabled, Priority: common.GetPointer(p)}
+		if i == 1 || i == 2 || i == 4 {
+			ch.Setting = &special
+		}
+		if i == 5 {
+			ch.Setting = common.GetPointer(`{"request_matching":{"version":9}}`)
+		}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "opus", ChannelId: i + 1, Enabled: true, Priority: ch.Priority}).Error)
+	}
+	model.InitChannelCache()
+	for _, cache := range []bool{false, true} {
+		common.MemoryCacheEnabled = cache
+		for _, stream := range []bool{false, true} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(fmt.Sprintf(`{"model":"opus","stream":%t}`, stream)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			param := &RetryParam{Ctx: c, TokenGroup: "default", ModelName: "opus"}
+			ch, _, selErr := SelectChannelForRequest(c, "opus", param)
+			require.Nil(t, selErr)
+			require.NotNil(t, ch)
+			var ids []int
+			for ch != nil {
+				ids = append(ids, ch.Id)
+				require.LessOrEqual(t, len(ids), 5)
+				AppendUsedChannel(c, ch.Id)
+				param.IncreaseRetry()
+				var err error
+				ch, _, err = CacheGetRandomSatisfiedChannel(param)
+				require.NoError(t, err)
+			}
+			if stream {
+				assert.Equal(t, []int{1, 4}, ids)
+			} else {
+				require.Len(t, ids, 5)
+				assert.ElementsMatch(t, []int{2, 3}, ids[:2])
+				assert.Equal(t, []int{1, 5, 4}, ids[2:])
+			}
+		}
+	}
+}
+
+func TestRequestMatchingLocalEstimate(t *testing.T) {
+	in := NewMatchingInput("claude-opus", "/v1/messages", "", []byte(`{"model":"claude-opus","messages":[{"role":"user","content":"hello world"}]}`))
+	require.True(t, in.Prepare())
+	n, ok := in.Estimate()
+	require.True(t, ok)
+	assert.Positive(t, n)
+	media := NewMatchingInput("claude-opus", "/v1/messages", "", []byte(`{"model":"claude-opus","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.invalid/image"}}]}]}`))
+	_, ok = media.Estimate()
+	assert.False(t, ok)
+}
+
+func TestRequestMatchingScopeChangeAndShortCircuit(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	common.MemoryCacheEnabled = false
+	raw := `{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false},{"op":"any","children":[{"source":"feature","field":"input_tokens","type":"integer","op":"lte","value":1024}]}]}}}`
+	ch := &model.Channel{Id: 1, Name: "special", Type: 1, Key: "fixture", Group: "second", Models: "opus", Status: common.ChannelStatusEnabled, Setting: &raw}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "second", Model: "opus", ChannelId: 1, Enabled: true}).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"opus","stream":true,"prompt":"do-not-log"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	param := &RetryParam{Ctx: c, TokenGroup: "first", ModelName: "opus"}
+	require.NoError(t, prepareRoute(c, param.ModelName, param.TokenGroup, 0))
+	param.TokenGroup = "second"
+	selected, _, err := CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.Nil(t, selected)
+	route := currentRoute(c)
+	require.NotNil(t, route)
+	require.Len(t, route.decisions, 1)
+	steps := route.decisions[0].Steps
+	require.Len(t, steps, 4)
+	assert.Equal(t, "skipped", steps[3].Result)
+	data, err := common.Marshal(route.decisions)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "do-not-log")
+	param.ModelName = "different"
+	_, _, err = CacheGetRandomSatisfiedChannel(param)
+	require.Error(t, err)
+}
+
+func TestRequestMatchingNonStreamContinuationAffinity(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	affinity := operation_setting.GetChannelAffinitySetting()
+	saved := *affinity
+	t.Cleanup(func() { *affinity = saved })
+	*affinity = operation_setting.ChannelAffinitySetting{
+		Enabled: true, DefaultTTLSeconds: 60, MaxEntries: 100,
+		Rules: []operation_setting.ChannelAffinityRule{{
+			ModelRegex: []string{"^claude-.*$"}, PathRegex: []string{"/v1/messages"}, Name: "continuation", SessionMode: "strict", IncludeUsingGroup: true, IncludeModelName: true,
+			KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "gjson", Path: "metadata.user_id"}},
+		}},
+	}
+	const name = "claude-opus-5-6"
+	const setting = `{"request_matching":{"version":1,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"request","field":"protocol","type":"string","op":"eq","value":"claude_messages"},{"op":"any","children":[{"source":"body","field":"stream","type":"boolean","op":"eq","value":false},{"source":"body","field":"stream","op":"absent"}]},{"source":"feature","field":"first_turn","type":"boolean","op":"eq","value":true},{"source":"feature","field":"last_user_text_bytes","type":"integer","op":"lte","value":2048}]}}}`
+	for _, id := range []int{2, 4} {
+		ch := &model.Channel{Id: id, Name: fmt.Sprint(id), Type: constant.ChannelTypeAnthropic, Key: "fixture", Group: "default", Models: name, Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(0))}
+		if id == 4 {
+			ch.Setting = common.GetPointer(setting)
+		}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: name, ChannelId: id, Enabled: true, Priority: ch.Priority}).Error)
+	}
+	model.InitChannelCache()
+	const first = `{"role":"user","content":"Count subsets summing to 37."}`
+	const history = first + `,{"role":"assistant","content":[{"type":"thinking","thinking":"work","signature":"fixture"},{"type":"text","text":"3"}]},{"role":"user","content":"Now repeat for a sum of 35. Give only the count."}`
+	userID := 701
+	tokenID := 45
+	selectFor := func(messages, extra string) (*gin.Context, int) {
+		t.Helper()
+		body := `{"model":"` + name + `","thinking":{"type":"adaptive","display":"summarized"},"max_tokens":4096,` + extra + `"messages":[` + messages + `]}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		common.SetContextKey(c, constant.ContextKeyUserId, userID)
+		common.SetContextKey(c, constant.ContextKeyTokenId, tokenID)
+		ch, _, err := SelectChannelForRequest(c, name, &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name})
+		require.Nil(t, err)
+		require.NotNil(t, ch)
+		return c, ch.Id
+	}
+	const session = `"metadata":{"user_id":"test-nonstream-continuation"},`
+	c, id := selectFor(first, session+`"stream":false,`)
+	require.Equal(t, 4, id)
+	RecordChannelAffinity(c, id)
+	t.Cleanup(func() { ClearCurrentChannelAffinityCache(c) })
+	preferred, found := GetPreferredChannelByAffinity(c, name, "default")
+	require.True(t, found)
+	require.Equal(t, 4, preferred)
+	for _, mode := range []string{"strict", "prefer"} {
+		affinity.Rules[0].SessionMode = mode
+		for _, extra := range []string{session + `"stream":false,`, session} {
+			_, got := selectFor(history, extra)
+			assert.Equal(t, 4, got, mode)
+		}
+	}
+	_, got := selectFor(history, session+`"stream":true,`)
+	assert.Equal(t, 2, got)
+	_, got = selectFor(history, `"stream":false,`)
+	assert.Equal(t, 2, got)
+	long := strings.Replace(history, "Now repeat", strings.Repeat("x", 2049), 1)
+	_, got = selectFor(long, session)
+	assert.Equal(t, 4, got, "the length limit is for new conversations")
+	_, got = selectFor(`{"role":"user","content":"`+strings.Repeat("x", 2049)+`"}`, session)
+	assert.Equal(t, 2, got, "long first turns still use the fallback")
+	RecordChannelAffinity(c, 2)
+	_, got = selectFor(history, session)
+	assert.Equal(t, 2, got)
+
+	const reply = `{"content":[{"thinking":"work","signature":"fixture","type":"thinking"},{"text":"3","type":"text"}]}`
+	firstCtx, firstID := selectFor(first, `"stream":false,`)
+	require.Equal(t, 4, firstID)
+	common.SetContextKey(firstCtx, constant.ContextKeyChannelId, firstID)
+	RecordClaudeConversation(firstCtx, []byte(reply))
+	next, id := selectFor(long, `"system":"different","tools":[],`)
+	require.Equal(t, 4, id, "signed history without metadata must survive immediate follow-up")
+	assert.Equal(t, "stop", DecideRelayRetry(next, types.NewErrorWithStatusCode(fmt.Errorf("busy"), types.ErrorCodeBadResponseStatusCode, 503), 1).Action)
+	_, id = selectFor(history, session)
+	assert.Equal(t, 4, id, "exact history outranks conflicting metadata")
+	_, id = selectFor(history, `"stream":true,`)
+	assert.Equal(t, 2, id)
+	_, id = selectFor(strings.Replace(history, "fixture", "changed", 1), "")
+	assert.Equal(t, 2, id)
+	userID++
+	_, id = selectFor(history, "")
+	assert.Equal(t, 2, id, "history must not cross users")
+	userID--
+	tokenID++
+	_, id = selectFor(history, "")
+	assert.Equal(t, 2, id, "history must not cross tokens")
+	tokenID--
+	common.SetContextKey(next, constant.ContextKeyChannelId, 4)
+	RecordClaudeConversation(next, []byte(`{"content":[{"type":"text","text":"four"}]}`))
+	_, id = selectFor(long+`,{"role":"assistant","content":"four"},{"role":"user","content":"again"}`, "")
+	assert.Equal(t, 4, id, "a text-only third turn can use the string shorthand")
+	const other = `{"role":"user","content":"fallback example"}`
+	retryCtx, _ := selectFor(other, "")
+	fallback, _, err := CacheGetRandomSatisfiedChannel(&RetryParam{Ctx: retryCtx, TokenGroup: "default", ModelName: name, Retry: common.GetPointer(1)})
+	require.NoError(t, err)
+	require.NotNil(t, fallback)
+	require.Equal(t, 2, fallback.Id)
+	common.SetContextKey(retryCtx, constant.ContextKeyChannelId, fallback.Id)
+	RecordClaudeConversation(retryCtx, []byte(`{"content":[{"type":"text","text":"ok"}]}`))
+	RecordChannelAffinity(c, 4)
+	_, id = selectFor(other+`,{"role":"assistant","content":"ok"},{"role":"user","content":"next"}`, session)
+	assert.Equal(t, 2, id, "record the successful retry channel, not the first attempt")
+
+	const instant = `"metadata":{"user_id":"test-immediate-nonstream"},`
+	immediate, firstID := selectFor(first, instant)
+	common.SetContextKey(immediate, constant.ContextKeyChannelId, firstID)
+	RecordClaudeConversation(immediate, []byte(`{"content":[{"type":"text","text":"instant"}]}`))
+	_, id = selectFor(strings.Replace(history, "fixture", "different", 1), instant)
+	assert.Equal(t, 4, id, "metadata is available before middleware returns")
+	require.Positive(t, ClearChannelAffinityCacheAll())
+	_, id = selectFor(history, "")
+	assert.Equal(t, 2, id, "clearing affinity must clear history as well")
 }

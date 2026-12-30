@@ -94,6 +94,9 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		other.SetAdmin("local_count_tokens", true)
 	}
 
+	if route := currentRoute(ctx); route != nil {
+		other.SetAdmin("request_matching", route.decisions)
+	}
 	AppendChannelAffinityAdminInfo(ctx, other)
 	if events := RequestPolicy(ctx).Events(); len(events) > 0 {
 		other.SetAdmin("request_policy", events)

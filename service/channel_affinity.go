@@ -82,32 +82,36 @@ type ChannelAffinityCacheStats struct {
 
 func getChannelAffinityCache() *cachex.HybridCache[int] {
 	channelAffinityCacheOnce.Do(func() {
-		setting := operation_setting.GetChannelAffinitySetting()
-		capacity := setting.MaxEntries
-		if capacity <= 0 {
-			capacity = 100_000
-		}
-		defaultTTLSeconds := setting.DefaultTTLSeconds
-		if defaultTTLSeconds <= 0 {
-			defaultTTLSeconds = 3600
-		}
-
-		channelAffinityCache = cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
-			Namespace: cachex.Namespace(channelAffinityCacheNamespace),
-			Redis:     common.RDB,
-			RedisEnabled: func() bool {
-				return common.RedisEnabled && common.RDB != nil
-			},
-			RedisCodec: cachex.IntCodec{},
-			Memory: func() *hot.HotCache[string, int] {
-				return hot.NewHotCache[string, int](hot.LRU, capacity).
-					WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
-					WithJanitor().
-					Build()
-			},
-		})
+		channelAffinityCache = newChannelAffinityCache(channelAffinityCacheNamespace)
 	})
 	return channelAffinityCache
+}
+
+func newChannelAffinityCache(namespace string) *cachex.HybridCache[int] {
+	setting := operation_setting.GetChannelAffinitySetting()
+	capacity := setting.MaxEntries
+	if capacity <= 0 {
+		capacity = 100_000
+	}
+	defaultTTLSeconds := setting.DefaultTTLSeconds
+	if defaultTTLSeconds <= 0 {
+		defaultTTLSeconds = 3600
+	}
+
+	return cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+		Namespace: cachex.Namespace(namespace),
+		Redis:     common.RDB,
+		RedisEnabled: func() bool {
+			return common.RedisEnabled && common.RDB != nil
+		},
+		RedisCodec: cachex.IntCodec{},
+		Memory: func() *hot.HotCache[string, int] {
+			return hot.NewHotCache[string, int](hot.LRU, capacity).
+				WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
+				WithJanitor().
+				Build()
+		},
+	})
 }
 
 func GetChannelAffinityCacheStats() ChannelAffinityCacheStats {
@@ -198,18 +202,23 @@ func GetChannelAffinityCacheStats() ChannelAffinityCacheStats {
 }
 
 func ClearChannelAffinityCacheAll() int {
-	cache := getChannelAffinityCache()
-	keys, err := cache.Keys()
-	if err != nil {
-		common.SysError(common.LogText("channel affinity cache list keys failed: err=%v", err))
-		keys = nil
-	}
-	if len(keys) > 0 {
+	total := 0
+	for _, cache := range []*cachex.HybridCache[int]{getChannelAffinityCache(), claudeHistoryCache()} {
+		keys, err := cache.Keys()
+		if err != nil {
+			common.SysError(common.LogText("channel affinity cache list keys failed: err=%v", err))
+			continue
+		}
+		if len(keys) == 0 {
+			continue
+		}
 		if _, err := cache.DeleteMany(keys); err != nil {
 			common.SysError(common.LogText("channel affinity cache delete many failed: err=%v", err))
+			continue
 		}
+		total += len(keys)
 	}
-	return len(keys)
+	return total
 }
 
 func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
@@ -572,6 +581,11 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		if len(rule.UserAgentInclude) > 0 && !matchAnyIncludeFold(rule.UserAgentInclude, userAgent) {
 			continue
 		}
+		// Remember the applicable session policy for Claude requests without metadata.
+		if state.historyMode == "" && strings.HasSuffix(path, "/messages") {
+			state.historyMode, _ = EffectiveSessionMode(setting, rule)
+			state.historyTTL = rule.TTLSeconds
+		}
 		var affinityValue string
 		var usedSource operation_setting.ChannelAffinityKeySource
 		for _, src := range rule.KeySources {
@@ -727,6 +741,9 @@ func AppendChannelAffinityAdminInfo(c *gin.Context, other *model.LogOther) {
 }
 
 func RecordChannelAffinity(c *gin.Context, channelID int) {
+	if route := currentRoute(c); route != nil && route.affinityRecorded {
+		return
+	}
 	if channelID <= 0 {
 		return
 	}

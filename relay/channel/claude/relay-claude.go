@@ -673,6 +673,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		recordClaudeServerToolUse(info, claudeResponse.Usage.ServerToolUse)
 	}
 
+	if info.RelayFormat == types.RelayFormatClaude && (httpResp == nil || httpResp.StatusCode == http.StatusOK) {
+		service.RecordClaudeConversation(c, responseData)
+	}
 	if shouldNormalizeHeaders(info) && info.RelayFormat == types.RelayFormatClaude {
 		writeClaudeNormalizedResponse(c, httpResp, responseData, info)
 	} else {

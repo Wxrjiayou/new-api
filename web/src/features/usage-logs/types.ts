@@ -201,6 +201,11 @@ export type RequestPluginAdminStep = {
 
 export interface LogOtherData {
   admin_info?: {
+    request_matching?: Array<{
+      channel: number
+      result: string
+      steps?: Array<{ path: string; result: string; reason?: string }>
+    }>
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
