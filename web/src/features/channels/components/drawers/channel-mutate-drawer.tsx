@@ -5311,6 +5311,11 @@ export function ChannelMutateDrawer({
                 {tlsInsecureSkipVerifyFields}
                 {!sensitiveLocked && (
                   <RequestMatching
+                    onInvalid={(invalid) =>
+                      form.setValue('request_matching_invalid', invalid, {
+                        shouldValidate: true,
+                      })
+                    }
                     value={formValues.request_matching}
                     models={currentModelsArray}
                     onChange={(value) =>

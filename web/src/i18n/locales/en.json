@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Bound channel": "Bound channel",
+    "One of": "One of",
+    "One value per line": "One value per line",
+    "Export JSON": "Export JSON",
+    "Import JSON": "Import JSON",
+    "Upgrade to v2": "Upgrade to v2",
+    "Review the full rule before replacing the draft. Save the channel to apply.": "Review the full rule before replacing the draft. Save the channel to apply.",
+    "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.": "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.",
+    "Skip matching for the bound channel": "Skip matching for the bound channel",
+    "HTTP method": "HTTP method",
+    "Scope path": "Scope path",
+    "Simulate a bound channel": "Simulate a bound channel",
+    "Not applicable": "Not applicable",
     "String": "String",
     "Integer": "Integer",
     "Array": "Array",

@@ -41,6 +41,7 @@ import {
   validateAdvancedCustomConfig,
 } from './advanced-custom'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
+import { ruleError, type MatchingRule } from './request-matching'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -238,8 +239,12 @@ export const channelFormSchema = z
       .string()
       .max(255, 'Remark must be less than 255 characters')
       .optional(),
+    request_matching_invalid: z
+      .boolean()
+      .refine((v) => !v, ERROR_MESSAGES.INVALID_JSON)
+      .optional(),
     request_matching: z
-      .custom<import('../components/request-matching').MatchingRule>()
+      .custom<MatchingRule>((r) => !ruleError(r), ERROR_MESSAGES.INVALID_JSON)
       .optional(),
     setting: z
       .string()

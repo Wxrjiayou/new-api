@@ -497,6 +497,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 	}
 	if err == nil {
+		if info.StreamStatus.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) {
+			c.Set("claude_response_incomplete", true)
+		}
 		HandleStreamFinalResponse(c, info, claudeInfo)
 		if info.RelayFormat == types.RelayFormatClaude && !bedrock {
 			closeTruncatedClaudeStream(c, info, claudeInfo, openBlock)
@@ -511,6 +514,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 		return nil, err
 	}
+	c.Set("claude_response_incomplete", true)
 	// The upstream bills the partial output, so settle on the usage received
 	// so far plus estimates and end the stream with the error event.
 	if shouldApplyClaudeNormalize(info) {
@@ -673,13 +677,15 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		recordClaudeServerToolUse(info, claudeResponse.Usage.ServerToolUse)
 	}
 
-	if info.RelayFormat == types.RelayFormatClaude && (httpResp == nil || httpResp.StatusCode == http.StatusOK) {
-		service.RecordClaudeConversation(c, responseData)
-	}
 	if shouldNormalizeHeaders(info) && info.RelayFormat == types.RelayFormatClaude {
 		writeClaudeNormalizedResponse(c, httpResp, responseData, info)
 	} else {
 		service.IOCopyBytesGracefully(c, httpResp, responseData)
+	}
+	if info.RelayFormat == types.RelayFormatClaude && c.Writer != nil && c.Writer.Status() == http.StatusOK && c.Writer.Size() == len(responseData) {
+		service.RecordClaudeConversation(c, responseData)
+	} else if info.RelayFormat == types.RelayFormatClaude {
+		c.Set("claude_response_incomplete", true)
 	}
 	return nil
 }

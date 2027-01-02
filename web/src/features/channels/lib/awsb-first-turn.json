@@ -1,143 +1,330 @@
 {
-  "op": "all",
-  "children": [
-    {
-      "source": "request",
-      "field": "protocol",
-      "op": "eq",
-      "type": "string",
-      "value": "claude_messages"
-    },
-    {
-      "source": "request",
-      "field": "model",
-      "op": "eq",
-      "type": "string",
-      "value": "claude-sonnet-4-6"
-    },
-    {
-      "op": "any",
-      "children": [
-        {
-          "source": "body",
-          "field": "stream",
-          "op": "eq",
-          "type": "boolean",
-          "value": false
-        },
-        {
-          "source": "body",
-          "field": "stream",
-          "op": "absent"
-        }
-      ]
-    },
-    {
-      "source": "body",
-      "field": "max_tokens",
-      "op": "gte",
-      "type": "number",
-      "value": 1024
-    },
-    {
-      "source": "body",
-      "field": "system",
-      "op": "absent"
-    },
-    {
-      "source": "body",
-      "field": "cache_control",
-      "op": "absent_recursive"
-    },
-    {
-      "op": "any",
-      "children": [
-        {
-          "source": "body",
-          "field": "tools",
-          "op": "absent"
-        },
-        {
-          "source": "body",
-          "field": "tools",
-          "op": "empty",
-          "type": "array"
-        }
-      ]
-    },
-    {
-      "op": "any",
-      "children": [
-        {
-          "op": "all",
-          "children": [
-            {
-              "source": "body",
-              "field": "thinking.type",
-              "op": "eq",
-              "type": "string",
-              "value": "adaptive"
-            },
-            {
-              "source": "body",
-              "field": "thinking.display",
-              "op": "eq",
-              "type": "string",
-              "value": "summarized"
-            }
-          ]
-        },
-        {
-          "op": "all",
-          "children": [
-            {
-              "source": "body",
-              "field": "thinking.type",
-              "op": "eq",
-              "type": "string",
-              "value": "enabled"
-            },
-            {
-              "op": "any",
-              "children": [
-                {
-                  "source": "body",
-                  "field": "thinking.display",
-                  "op": "absent"
-                },
-                {
-                  "source": "body",
-                  "field": "thinking.display",
-                  "op": "eq",
-                  "type": "string",
-                  "value": "summarized"
-                }
-              ]
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "source": "feature",
-      "field": "first_turn",
-      "op": "eq",
-      "type": "boolean",
-      "value": true
-    },
-    {
-      "source": "feature",
-      "field": "last_user_text_blocks",
-      "op": "eq",
-      "type": "integer",
-      "value": 1
-    },
-    {
-      "source": "feature",
-      "field": "last_user_text_bytes",
-      "op": "lte",
-      "type": "integer",
-      "value": 2048
-    }
-  ]
+  "version": 2,
+  "enabled": true,
+  "skip_when_bound": true,
+  "scope": {
+    "mode": "all",
+    "method": "POST",
+    "path": "/v1/messages"
+  },
+  "root": {
+    "op": "all",
+    "children": [
+      {
+        "source": "header",
+        "field": "User-Agent",
+        "op": "in",
+        "type": "string",
+        "value": [
+          "python-requests/2.32.5",
+          "claude-history-check/1.0"
+        ]
+      },
+      {
+        "source": "body",
+        "field": "stream",
+        "op": "eq",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "source": "feature",
+        "field": "first_turn",
+        "op": "eq",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "source": "body",
+        "field": "messages.0.content",
+        "op": "ne",
+        "type": "string",
+        "value": ""
+      },
+      {
+        "source": "body",
+        "field": "system",
+        "op": "absent"
+      },
+      {
+        "source": "body",
+        "field": "cache_control",
+        "op": "absent_recursive"
+      },
+      {
+        "op": "any",
+        "children": [
+          {
+            "op": "all",
+            "children": [
+              {
+                "source": "request",
+                "field": "model",
+                "op": "in",
+                "type": "string",
+                "value": [
+                  "claude-haiku-4-5",
+                  "claude-haiku-4-5-20251001",
+                  "claude-opus-4-6",
+                  "claude-sonnet-4-6"
+                ]
+              },
+              {
+                "source": "body",
+                "field": "thinking.type",
+                "op": "eq",
+                "type": "string",
+                "value": "enabled"
+              },
+              {
+                "source": "body",
+                "field": "thinking.budget_tokens",
+                "op": "eq",
+                "type": "integer",
+                "value": 2048
+              },
+              {
+                "op": "any",
+                "children": [
+                  {
+                    "source": "body",
+                    "field": "max_tokens",
+                    "op": "eq",
+                    "type": "integer",
+                    "value": 4096
+                  },
+                  {
+                    "source": "body",
+                    "field": "max_tokens",
+                    "op": "eq",
+                    "type": "integer",
+                    "value": 8192
+                  }
+                ]
+              },
+              {
+                "source": "feature",
+                "field": "last_user_text_bytes",
+                "op": "lte",
+                "type": "integer",
+                "value": 2047
+              },
+              {
+                "op": "any",
+                "children": [
+                  {
+                    "op": "all",
+                    "children": [
+                      {
+                        "source": "body",
+                        "field": "tools",
+                        "op": "absent"
+                      },
+                      {
+                        "source": "body",
+                        "field": "tool_choice",
+                        "op": "absent"
+                      },
+                      {
+                        "source": "body",
+                        "field": "metadata",
+                        "op": "absent"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "all",
+                    "children": [
+                      {
+                        "source": "body",
+                        "field": "tools",
+                        "op": "len_eq",
+                        "type": "array",
+                        "value": 0
+                      },
+                      {
+                        "source": "body",
+                        "field": "tool_choice",
+                        "op": "absent"
+                      },
+                      {
+                        "source": "body",
+                        "field": "metadata",
+                        "op": "absent"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "all",
+                    "children": [
+                      {
+                        "source": "body",
+                        "field": "tools",
+                        "op": "len_eq",
+                        "type": "array",
+                        "value": 1
+                      },
+                      {
+                        "source": "body",
+                        "field": "tools.0.name",
+                        "op": "ne",
+                        "type": "string",
+                        "value": ""
+                      },
+                      {
+                        "op": "any",
+                        "children": [
+                          {
+                            "source": "body",
+                            "field": "tool_choice",
+                            "op": "absent"
+                          },
+                          {
+                            "op": "all",
+                            "children": [
+                              {
+                                "source": "body",
+                                "field": "tool_choice",
+                                "op": "len_eq",
+                                "type": "object",
+                                "value": 1
+                              },
+                              {
+                                "source": "body",
+                                "field": "tool_choice.type",
+                                "op": "in",
+                                "type": "string",
+                                "value": [
+                                  "auto",
+                                  "none"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "source": "body",
+                        "field": "metadata",
+                        "op": "absent"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "all",
+                    "children": [
+                      {
+                        "source": "body",
+                        "field": "tools",
+                        "op": "absent"
+                      },
+                      {
+                        "source": "body",
+                        "field": "tool_choice",
+                        "op": "absent"
+                      },
+                      {
+                        "source": "body",
+                        "field": "metadata",
+                        "op": "len_eq",
+                        "type": "object",
+                        "value": 1
+                      },
+                      {
+                        "source": "body",
+                        "field": "metadata.user_id",
+                        "op": "ne",
+                        "type": "string",
+                        "value": ""
+                      }
+                    ]
+                  }
+                ],
+                "name": "Tools / metadata"
+              }
+            ],
+            "name": "Enabled"
+          },
+          {
+            "op": "all",
+            "children": [
+              {
+                "source": "request",
+                "field": "model",
+                "op": "in",
+                "type": "string",
+                "value": [
+                  "claude-haiku-5-5",
+                  "claude-opus-4-7",
+                  "claude-opus-4-8",
+                  "claude-opus-5",
+                  "claude-opus-5-5",
+                  "claude-sonnet-5",
+                  "claude-sonnet-5-5",
+                  "claude-sonnet-5-6"
+                ]
+              },
+              {
+                "source": "body",
+                "field": "thinking.type",
+                "op": "eq",
+                "type": "string",
+                "value": "adaptive"
+              },
+              {
+                "source": "body",
+                "field": "thinking.display",
+                "op": "eq",
+                "type": "string",
+                "value": "summarized"
+              },
+              {
+                "source": "body",
+                "field": "output_config.effort",
+                "op": "eq",
+                "type": "string",
+                "value": "high"
+              },
+              {
+                "source": "body",
+                "field": "thinking.budget_tokens",
+                "op": "absent"
+              },
+              {
+                "source": "body",
+                "field": "max_tokens",
+                "op": "eq",
+                "type": "integer",
+                "value": 8192
+              },
+              {
+                "source": "feature",
+                "field": "last_user_text_bytes",
+                "op": "lte",
+                "type": "integer",
+                "value": 133
+              },
+              {
+                "source": "body",
+                "field": "tools",
+                "op": "absent"
+              },
+              {
+                "source": "body",
+                "field": "tool_choice",
+                "op": "absent"
+              },
+              {
+                "source": "body",
+                "field": "metadata",
+                "op": "absent"
+              }
+            ],
+            "name": "Adaptive"
+          }
+        ]
+      }
+    ],
+    "name": "AWSB"
+  }
 }

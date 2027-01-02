@@ -27,15 +27,18 @@ func PreviewChannelRule(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid request matching rule")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"version": rule.Version, "enabled": rule.Enabled, "root": rule.Root})
+	common.ApiSuccess(c, rule)
 }
 
 func TestChannelRule(c *gin.Context) {
 	var req struct {
-		Rule     common.RawMessage `json:"rule"`
-		Protocol string            `json:"protocol"`
-		Path     string            `json:"path"`
-		Body     string            `json:"body"`
+		Method    string            `json:"method"`
+		UserAgent string            `json:"user_agent"`
+		Bound     bool              `json:"bound"`
+		Rule      common.RawMessage `json:"rule"`
+		Protocol  string            `json:"protocol"`
+		Path      string            `json:"path"`
+		Body      string            `json:"body"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	if common.DecodeJsonBody(c.Request.Body, &req) != nil {
@@ -60,7 +63,7 @@ func TestChannelRule(c *gin.Context) {
 		return
 	}
 	steps := []requestmatch.Step{}
-	applies := rule.Applies(payload.Model)
-	matched := rule.Root.Evaluate(in, "root", &steps)
-	common.ApiSuccess(c, gin.H{"applicable": applies, "matched": matched, "steps": steps, "input_tokens": in.Tokens, "message_stats": in.MessageStats()})
+	in.Method, in.UserAgent = req.Method, req.UserAgent
+	result := rule.Decide(in, req.Bound, &steps)
+	common.ApiSuccess(c, gin.H{"result": result, "applicable": result != "not_applicable", "matched": result == "matched", "steps": steps, "input_tokens": in.Tokens, "message_stats": in.MessageStats()})
 }

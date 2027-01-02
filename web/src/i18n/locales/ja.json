@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Bound channel": "バインド済みチャネル",
+    "One of": "いずれか",
+    "One value per line": "1 行に 1 つの値",
+    "Export JSON": "JSON をエクスポート",
+    "Import JSON": "JSON をインポート",
+    "Upgrade to v2": "v2 に更新",
+    "Review the full rule before replacing the draft. Save the channel to apply.": "ルールを確認して下書きを置き換え、チャネルを保存して適用します。",
+    "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.": "先に v1 をエクスポートしてください。v2 では部分的な除外がスイッチに変わります。",
+    "Skip matching for the bound channel": "バインド済みチャネルの照合を省略",
+    "HTTP method": "HTTP メソッド",
+    "Scope path": "適用パス",
+    "Simulate a bound channel": "チャネルのバインドをシミュレート",
+    "Not applicable": "対象外",
     "String": "文字列",
     "Integer": "整数",
     "Array": "配列",

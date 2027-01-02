@@ -741,8 +741,15 @@ func AppendChannelAffinityAdminInfo(c *gin.Context, other *model.LogOther) {
 }
 
 func RecordChannelAffinity(c *gin.Context, channelID int) {
-	if route := currentRoute(c); route != nil && route.affinityRecorded {
-		return
+	if route := currentRoute(c); route != nil {
+		if route.affinityRecorded || (route.version2 && c.Request != nil && c.Request.Context().Err() != nil) {
+			return
+		}
+		if route.version2 {
+			if actual := c.GetInt("channel_id"); actual > 0 {
+				channelID = actual
+			}
+		}
 	}
 	if channelID <= 0 {
 		return

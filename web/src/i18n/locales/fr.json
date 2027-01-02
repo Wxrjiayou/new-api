@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Bound channel": "Canal lié",
+    "One of": "Parmi",
+    "One value per line": "Une valeur par ligne",
+    "Export JSON": "Exporter le JSON",
+    "Import JSON": "Importer le JSON",
+    "Upgrade to v2": "Passer à la v2",
+    "Review the full rule before replacing the draft. Save the channel to apply.": "Vérifiez la règle avant de remplacer le brouillon. Enregistrez le canal pour appliquer.",
+    "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.": "Exportez d’abord la v1. En v2, une option remplace les exemptions partielles.",
+    "Skip matching for the bound channel": "Ignorer la vérification pour le canal lié",
+    "HTTP method": "Méthode HTTP",
+    "Scope path": "Chemin applicable",
+    "Simulate a bound channel": "Simuler un canal lié",
+    "Not applicable": "Non applicable",
     "String": "Chaîne",
     "Integer": "Entier",
     "Array": "Tableau",

@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Bound channel": "已綁定渠道",
+    "One of": "屬於清單",
+    "One value per line": "每行一個值",
+    "Export JSON": "匯出 JSON",
+    "Import JSON": "匯入 JSON",
+    "Upgrade to v2": "升級至 v2",
+    "Review the full rule before replacing the draft. Save the channel to apply.": "確認後僅替換草稿，儲存渠道後生效。請檢查完整規則。",
+    "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.": "請先匯出 v1 備份。v2 使用明確開關取代原本的部分豁免。",
+    "Skip matching for the bound channel": "已有有效渠道綁定時略過比對",
+    "HTTP method": "HTTP 方法",
+    "Scope path": "適用路徑",
+    "Simulate a bound channel": "模擬已綁定目前渠道",
+    "Not applicable": "不適用",
     "String": "字串",
     "Integer": "整數",
     "Array": "陣列",

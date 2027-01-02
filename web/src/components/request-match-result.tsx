@@ -31,6 +31,7 @@ export function RequestMatchResult({
     excluded: t('Excluded'),
     invalid_config: t('Invalid request matching rule'),
     skipped: t('Skipped'),
+    bound_channel: t('Bound channel'),
     field_missing: t('Field missing'),
     field_present: t('Field present'),
     type_mismatch: t('Unexpected value type'),

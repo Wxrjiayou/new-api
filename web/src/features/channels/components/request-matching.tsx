@@ -20,6 +20,7 @@ import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CopyButton } from '@/components/copy-button'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { MultiSelect } from '@/components/multi-select'
 import { RequestMatchResult } from '@/components/request-match-result'
@@ -27,61 +28,24 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 
 import awsbFirstTurn from '../lib/awsb-first-turn.json'
+import {
+  methods,
+  ops,
+  presets,
+  parseRule,
+  ruleError,
+  maxRuleBytes,
+  type Leaf,
+  type Group,
+  type MatchingRule,
+} from '../lib/request-matching'
 
-type Leaf = {
-  source: string
-  field: string
-  type?: string
-  op: string
-  value?: string | boolean | number
-}
-type Group = { op: string; children: (Leaf | Group)[] }
-export type MatchingRule = {
-  version: 1
-  enabled: boolean
-  scope: { mode: 'all' | 'selected'; models?: string[] }
-  root: Group | null
-}
-const presets: Record<string, string> = {
-  'request.protocol': 'string',
-  'request.path': 'string',
-  'request.model': 'string',
-  'feature.input_tokens': 'integer',
-  'feature.user_text_bytes': 'integer',
-  'feature.last_user_text_bytes': 'integer',
-  'feature.last_user_text_blocks': 'integer',
-  'feature.first_turn': 'boolean',
-  'feature.has_assistant_history': 'boolean',
-  'body.system': 'presence',
-  'body.stream': 'boolean',
-  'body.max_tokens': 'number',
-  'body.temperature': 'number',
-  'body.thinking.type': 'string',
-  'body.thinking.display': 'string',
-  'body.tools': 'presence',
-  'body.cache_control': 'presence',
-  'body.messages': 'array',
-}
-const ops: Record<string, string[]> = {
-  string: ['eq', 'ne', 'contains', 'not_contains', 'regex'],
-  number: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte'],
-  integer: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte'],
-  boolean: ['eq', 'ne'],
-  presence: ['exists', 'absent', 'exists_recursive', 'absent_recursive'],
-  array: [
-    'empty',
-    'not_empty',
-    'len_eq',
-    'len_gt',
-    'len_gte',
-    'len_lt',
-    'len_lte',
-  ],
-}
+export type { MatchingRule } from '../lib/request-matching'
 function leaf(
   key = 'body.stream',
   kind = presets[key] || 'string',
@@ -93,7 +57,7 @@ function leaf(
   if (kind !== 'presence' && !['empty', 'not_empty'].includes(op)) {
     value = 0
     if (kind === 'boolean') value = false
-    if (kind === 'string') value = ''
+    if (kind === 'string') value = op === 'in' ? [''] : ''
   }
   return {
     source,
@@ -124,6 +88,8 @@ function Pick({
     boolean: t('Boolean'),
     integer: t('Integer'),
     array: t('Array'),
+    object: t('Object'),
+    in: t('One of'),
     contains: t('Contains'),
     not_contains: t('Does not contain'),
     regex: t('Regular expression'),
@@ -175,11 +141,13 @@ function countConditions(node: Group): number {
   )
 }
 function Conditions({
+  version,
   atLimit,
   node,
   depth,
   update,
 }: {
+  version: 1 | 2
   atLimit: boolean
   node: Group
   depth: number
@@ -190,6 +158,15 @@ function Conditions({
   return (
     <div className='border-border space-y-3 rounded-md border p-3'>
       <div className='flex flex-wrap items-center gap-2'>
+        {version === 2 && (
+          <Input
+            className='w-40'
+            placeholder={t('Group name')}
+            aria-label={t('Group name')}
+            value={node.name ?? ''}
+            onChange={(e) => update({ ...node, name: e.target.value })}
+          />
+        )}
         <Pick
           label={t('Match all')}
           options={['all', 'any']}
@@ -207,7 +184,7 @@ function Conditions({
         >
           {t('Add condition')}
         </Button>
-        {depth < 4 && (
+        {depth < 4 * version && (
           <Button
             type='button'
             variant='outline'
@@ -253,6 +230,7 @@ function Conditions({
             <div key={rowKey} className='flex items-start'>
               <div className='min-w-0 flex-1'>
                 <Conditions
+                  version={version}
                   atLimit={atLimit}
                   depth={depth + 1}
                   node={child}
@@ -263,14 +241,24 @@ function Conditions({
             </div>
           )
         }
-        const key = `${child.source}.${child.field}`
+        const key =
+          child.source === 'header'
+            ? 'header.User-Agent'
+            : `${child.source}.${child.field}`
         const kind = child.type ?? 'presence'
-        const custom = !(key in presets) || customRows.includes(i)
+        const custom =
+          child.source === 'body' &&
+          (!(key in presets) || customRows.includes(i))
         return (
           <div key={rowKey} className='flex flex-wrap items-center gap-2'>
             <Pick
               label={t('Custom field')}
-              options={[...Object.keys(presets), 'custom']}
+              options={[
+                ...Object.keys(presets).filter(
+                  (k) => version === 2 || !k.startsWith('header.')
+                ),
+                'custom',
+              ]}
               value={custom ? 'custom' : key}
               change={(v) => {
                 setCustomRows((rows) =>
@@ -291,48 +279,70 @@ function Conditions({
             {child.source === 'body' && (
               <Pick
                 label={t('Type')}
-                options={Object.keys(ops)}
+                options={Object.keys(ops).filter(
+                  (k) => version === 2 || k !== 'object'
+                )}
                 value={kind}
                 change={(k) => replace(leaf(key, k))}
               />
             )}
             <Pick
               label={t('Operator')}
-              options={ops[kind] ?? []}
+              options={
+                child.source === 'header'
+                  ? ['eq', 'in']
+                  : (ops[kind] ?? []).filter((o) => version === 2 || o !== 'in')
+              }
               value={child.op}
               change={(v) => {
                 const next = leaf(key, kind, v)
-                if (next.value !== undefined && child.value !== undefined) {
+                if (
+                  v !== 'in' &&
+                  child.op !== 'in' &&
+                  next.value !== undefined &&
+                  child.value !== undefined
+                ) {
                   next.value = child.value
                 }
                 replace(next)
               }}
             />
-            {typeof child.value === 'boolean' ? (
+            {Array.isArray(child.value) && (
+              <Textarea
+                className='min-w-48 flex-1 rounded-md border p-2 text-sm'
+                rows={Math.min(8, child.value.length + 1)}
+                aria-label={t('One value per line')}
+                value={child.value.join('\n')}
+                onChange={(e) =>
+                  replace({ ...child, value: e.target.value.split('\n') })
+                }
+              />
+            )}
+            {typeof child.value === 'boolean' && (
               <Pick
                 label={t('Value')}
                 options={['true', 'false']}
                 value={String(child.value)}
                 change={(v) => replace({ ...child, value: v === 'true' })}
               />
-            ) : (
-              child.value !== undefined && (
-                <Input
-                  className='w-36'
-                  aria-label={t('Value')}
-                  type={kind === 'string' ? 'text' : 'number'}
-                  value={child.value}
-                  onChange={(e) =>
-                    replace({
-                      ...child,
-                      value:
-                        kind === 'string' || !e.target.value
-                          ? e.target.value
-                          : Number(e.target.value),
-                    })
-                  }
-                />
-              )
+            )}
+            {(typeof child.value === 'string' ||
+              typeof child.value === 'number') && (
+              <Input
+                className='w-36'
+                aria-label={t('Value')}
+                type={kind === 'string' ? 'text' : 'number'}
+                value={child.value}
+                onChange={(e) =>
+                  replace({
+                    ...child,
+                    value:
+                      kind === 'string' || !e.target.value
+                        ? e.target.value
+                        : Number(e.target.value),
+                  })
+                }
+              />
             )}
             {remove}
           </div>
@@ -342,6 +352,7 @@ function Conditions({
   )
 }
 type Outcome = {
+  result?: string
   applicable: boolean
   matched: boolean
   steps: { path: string; result: string; reason?: string }[]
@@ -358,19 +369,60 @@ export function RequestMatching({
   value,
   models,
   onChange,
+  onInvalid,
 }: {
+  onInvalid?: (invalid: boolean) => void
   value?: MatchingRule
   models: string[]
   onChange: (r: MatchingRule) => void
 }) {
   const { t } = useTranslation()
   const r: MatchingRule = value ?? {
-    version: 1,
+    version: 2,
+    skip_when_bound: false,
     enabled: false,
     scope: { mode: 'all' },
     root: null,
   }
-  const [templateOpen, setTemplateOpen] = useState(false)
+  const [preview, setPreview] = useState<MatchingRule | null>(null)
+  const [json, setJson] = useState<string | null>(null)
+  const [invalid, setInvalid] = useState('')
+  const [method, setMethod] = useState('POST')
+  const [agent, setAgent] = useState('')
+  const [bound, setBound] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  const issue = invalid || ruleError(r)
+  const config = JSON.stringify(
+    r.version === 2 ? { ...r, skip_when_bound: r.skip_when_bound ?? false } : r
+  )
+  function changeJson(text: string) {
+    invalidate()
+    setJson(text)
+    try {
+      const next = parseRule(text)
+      if (next.version !== r.version) {
+        setInvalid('version')
+        onInvalid?.(true)
+        setPreview(next)
+        return
+      }
+      setInvalid('')
+      onInvalid?.(false)
+      onChange(next)
+    } catch (err) {
+      setInvalid(err instanceof SyntaxError ? 'JSON' : String(err))
+      onInvalid?.(true)
+    }
+  }
+  function exportRule() {
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(
+      new Blob([config], { type: 'application/json' })
+    )
+    link.download = 'request-matching.json'
+    link.click()
+    URL.revokeObjectURL(link.href)
+  }
   const [treeRevision, setTreeRevision] = useState(0)
   const [clear, setClear] = useState(false)
   const [source, setSource] = useState('')
@@ -393,17 +445,17 @@ export function RequestMatching({
     const id = seq.current
     try {
       if (copy) {
-        const res = await api.get<{ success: boolean; data: { root: Group } }>(
+        const res = await api.get<{ success: boolean; data: MatchingRule }>(
           `/api/channel/${encodeURIComponent(source)}/request-matching`
         )
         if (id !== seq.current) return
         if (!res.data.success) throw new Error()
         setTreeRevision((n) => n + 1)
-        edit({ root: res.data.data.root })
+        setPreview({ ...res.data.data, enabled: r.enabled })
       } else {
         const res = await api.post<{ success: boolean; data: Outcome }>(
           '/api/channel/request-matching/test',
-          { rule: r, path, body }
+          { rule: r, path, body, method, user_agent: agent, bound }
         )
         if (id !== seq.current) return
         if (!res.data.success) throw new Error()
@@ -418,116 +470,300 @@ export function RequestMatching({
       <summary className='cursor-pointer text-sm font-medium'>
         {t('Request matching')} - {r.enabled ? t('Enabled') : t('Disabled')}
       </summary>
-      <label className='flex items-center gap-2 text-sm'>
-        <Switch
-          checked={r.enabled}
-          onCheckedChange={(enabled) =>
-            edit({ enabled, root: r.root ?? group() })
-          }
-        />
-        {t('Only allow matching requests')}
-      </label>
-      <p className='text-muted-foreground text-xs'>
-        {t(
-          'When disabled or outside the selected models, this channel accepts ordinary traffic.'
-        )}
-      </p>
-      <label className='flex items-center gap-2 text-sm'>
-        <Switch
-          checked={r.scope.mode === 'selected'}
-          onCheckedChange={(v) =>
-            edit({
-              scope: v ? { mode: 'selected', models: [] } : { mode: 'all' },
-            })
-          }
-        />
-        {t('Selected models only')}
-      </label>
-      {r.scope.mode === 'selected' && (
-        <MultiSelect
-          allowCreate
-          options={models.map((m) => ({ label: m, value: m }))}
-          selected={r.scope.models ?? []}
-          onChange={(m) => edit({ scope: { mode: 'selected', models: m } })}
-        />
-      )}
-      <Button
-        variant='outline'
-        type='button'
-        onClick={() => setTemplateOpen(true)}
-      >
-        {t('AWSB first-turn template')}
-      </Button>
-      <ConfirmDialog
-        open={templateOpen}
-        onOpenChange={setTemplateOpen}
-        title={t('Replace draft conditions?')}
-        desc={t(
-          'For claude-sonnet-4-6 Messages only. Replaces conditions, keeping the switch and model scope. Save to apply.'
-        )}
-        confirmText={t('AWSB first-turn template')}
-        handleConfirm={() => {
-          setTreeRevision((n) => n + 1)
-          edit({ root: structuredClone(awsbFirstTurn) })
-          setTemplateOpen(false)
-        }}
-      />
-      {r.root ? (
-        <Conditions
-          key={treeRevision}
-          atLimit={countConditions(r.root) >= 32}
-          node={r.root}
-          depth={1}
-          update={(root) => edit({ root })}
-        />
-      ) : (
+      <div className='flex flex-wrap items-center gap-2'>
         <Button
           type='button'
           variant='outline'
-          onClick={() => edit({ root: group() })}
+          disabled={!!invalid}
+          onClick={() => setJson(json === null ? config : null)}
         >
-          {t('Add condition')}
+          {json === null ? 'JSON' : t('Visual editor')}
         </Button>
-      )}
-      <div className='flex flex-wrap gap-2'>
-        <Input
-          className='w-32'
-          placeholder={t('Channel ID')}
-          aria-label={t('Channel ID')}
-          value={source}
-          onChange={(e) => {
+        {invalid && (
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => {
+              setInvalid('')
+              onInvalid?.(false)
+              setJson(null)
+            }}
+          >
+            {t('Discard changes')}
+          </Button>
+        )}
+        <Button
+          type='button'
+          variant='outline'
+          disabled={!!issue}
+          onClick={exportRule}
+        >
+          {t('Export JSON')}
+        </Button>
+        {!issue && <CopyButton value={config} />}
+        <Button
+          type='button'
+          variant='outline'
+          onClick={() => file.current?.click()}
+        >
+          {t('Import JSON')}
+        </Button>
+        <input
+          ref={file}
+          type='file'
+          hidden
+          accept='.json,application/json'
+          onChange={async (e) => {
+            const selected = e.target.files?.[0]
+            e.target.value = ''
+            if (!selected) return
             invalidate()
-            setSource(e.target.value)
+            const id = seq.current
+            try {
+              if (selected.size > maxRuleBytes) throw new Error()
+              const next = parseRule(await selected.text())
+              if (id === seq.current) setPreview(next)
+            } catch {
+              if (id === seq.current) setError(true)
+            }
           }}
         />
-        <Button
-          type='button'
-          variant='outline'
-          disabled={!/^[1-9][0-9]*$/.test(source)}
-          onClick={() => run(true)}
-        >
-          {t('Copy conditions')}
-        </Button>
-        <Button
-          type='button'
-          variant='ghost'
-          disabled={!r.root}
-          onClick={() => setClear(true)}
-        >
-          {t('Clear conditions')}
-        </Button>
+        {r.version === 1 && (
+          <Button
+            type='button'
+            variant='outline'
+            disabled={!!issue}
+            onClick={() =>
+              setPreview({ ...r, version: 2, skip_when_bound: false })
+            }
+          >
+            {t('Upgrade to v2')}
+          </Button>
+        )}
       </div>
+      {issue && (
+        <p className='text-destructive' role='alert'>
+          {t('Invalid request matching rule')}: {issue}
+        </p>
+      )}
       <ConfirmDialog
-        open={clear}
-        onOpenChange={setClear}
-        title={t('Clear conditions')}
-        desc={t('This disables matching and removes all conditions.')}
-        destructive
+        open={!!preview}
+        onOpenChange={(open) => {
+          if (!open) setPreview(null)
+        }}
+        title={t('Replace draft conditions?')}
+        desc={
+          <div className='space-y-2'>
+            <p>
+              {t(
+                'Review the full rule before replacing the draft. Save the channel to apply.'
+              )}
+            </p>
+            {r.version === 1 && preview?.version === 2 && (
+              <p>
+                {t(
+                  'Export v1 first. Version 2 replaces partial exemptions with an explicit switch.'
+                )}
+              </p>
+            )}
+            <pre className='max-h-72 overflow-auto text-xs'>
+              {JSON.stringify(preview, null, 2)}
+            </pre>
+          </div>
+        }
+        confirmText={t('Apply')}
         handleConfirm={() => {
-          edit({ enabled: false, root: null, scope: { mode: 'all' } })
-          setClear(false)
+          if (!preview) return
+          invalidate()
+          setTreeRevision((n) => n + 1)
+          setJson(null)
+          setInvalid('')
+          onInvalid?.(false)
+          onChange(preview)
+          setPreview(null)
         }}
       />
+      {json !== null ? (
+        <JsonCodeEditor
+          ariaLabel={t('Request matching')}
+          value={json}
+          onChange={changeJson}
+        />
+      ) : (
+        <>
+          <label className='flex items-center gap-2 text-sm'>
+            <Switch
+              checked={r.enabled}
+              onCheckedChange={(enabled) =>
+                edit({ enabled, root: r.root ?? group() })
+              }
+            />
+            {t('Only allow matching requests')}
+          </label>
+          {r.version === 2 && (
+            <>
+              <label className='flex items-center gap-2 text-sm'>
+                <Switch
+                  checked={!!r.skip_when_bound}
+                  onCheckedChange={(skip_when_bound) =>
+                    edit({ skip_when_bound })
+                  }
+                />
+                {t('Skip matching for the bound channel')}
+              </label>
+              <div className='flex gap-2'>
+                <Pick
+                  options={['', ...methods]}
+                  value={r.scope.method ?? ''}
+                  label={t('HTTP method')}
+                  change={(m) =>
+                    edit({ scope: { ...r.scope, method: m || undefined } })
+                  }
+                />
+                <Input
+                  aria-label={t('Scope path')}
+                  placeholder={t('Scope path')}
+                  value={r.scope.path ?? ''}
+                  onChange={(e) =>
+                    edit({
+                      scope: { ...r.scope, path: e.target.value || undefined },
+                    })
+                  }
+                />
+              </div>
+            </>
+          )}
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'When disabled or outside the selected models, this channel accepts ordinary traffic.'
+            )}
+          </p>
+          <label className='flex items-center gap-2 text-sm'>
+            <Switch
+              checked={r.scope.mode === 'selected'}
+              onCheckedChange={(v) =>
+                edit({
+                  scope: {
+                    ...r.scope,
+                    mode: v ? 'selected' : 'all',
+                    models: v ? [] : undefined,
+                  },
+                })
+              }
+            />
+            {t('Selected models only')}
+          </label>
+          {r.scope.mode === 'selected' && (
+            <MultiSelect
+              allowCreate
+              options={models.map((m) => ({ label: m, value: m }))}
+              selected={r.scope.models ?? []}
+              onChange={(m) =>
+                edit({ scope: { ...r.scope, mode: 'selected', models: m } })
+              }
+            />
+          )}
+          <Button
+            variant='outline'
+            type='button'
+            onClick={() =>
+              setPreview({
+                ...(structuredClone(awsbFirstTurn) as MatchingRule),
+                enabled: r.enabled,
+              })
+            }
+          >
+            {t('AWSB first-turn template')}
+          </Button>
+          {r.root ? (
+            <Conditions
+              version={r.version}
+              key={treeRevision}
+              atLimit={countConditions(r.root) >= 32 * r.version}
+              node={r.root}
+              depth={1}
+              update={(root) => edit({ root })}
+            />
+          ) : (
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => edit({ root: group() })}
+            >
+              {t('Add condition')}
+            </Button>
+          )}
+          <div className='flex flex-wrap gap-2'>
+            <Input
+              className='w-32'
+              placeholder={t('Channel ID')}
+              aria-label={t('Channel ID')}
+              value={source}
+              onChange={(e) => {
+                invalidate()
+                setSource(e.target.value)
+              }}
+            />
+            <Button
+              type='button'
+              variant='outline'
+              disabled={!/^[1-9][0-9]*$/.test(source)}
+              onClick={() => run(true)}
+            >
+              {t('Copy conditions')}
+            </Button>
+            <Button
+              type='button'
+              variant='ghost'
+              disabled={!r.root}
+              onClick={() => setClear(true)}
+            >
+              {t('Clear conditions')}
+            </Button>
+          </div>
+          <ConfirmDialog
+            open={clear}
+            onOpenChange={setClear}
+            title={t('Clear conditions')}
+            desc={t('This disables matching and removes all conditions.')}
+            destructive
+            handleConfirm={() => {
+              edit({ enabled: false, root: null, scope: { mode: 'all' } })
+              setClear(false)
+            }}
+          />
+        </>
+      )}
+      <label className='flex items-center gap-2 text-sm'>
+        <Switch
+          checked={bound}
+          onCheckedChange={(v) => {
+            invalidate()
+            setBound(v)
+          }}
+        />
+        {t('Simulate a bound channel')}
+      </label>
+      <div className='flex gap-2'>
+        <Pick
+          options={methods}
+          value={method}
+          label={t('HTTP method')}
+          change={(m) => {
+            invalidate()
+            setMethod(m)
+          }}
+        />
+        <Input
+          aria-label='User-Agent'
+          placeholder='User-Agent'
+          value={agent}
+          onChange={(e) => {
+            invalidate()
+            setAgent(e.target.value)
+          }}
+        />
+      </div>
       <Input
         value={path}
         aria-label={t('Request path')}
@@ -548,7 +784,7 @@ export function RequestMatching({
       <Button
         type='button'
         variant='outline'
-        disabled={!r.root || !body}
+        disabled={!!issue || !r.root || !body}
         onClick={() => run(false)}
       >
         {t('Test draft')}
@@ -561,8 +797,12 @@ export function RequestMatching({
       {out && (
         <div role='status' className='space-y-1 text-sm'>
           <strong>
-            {!out.applicable && t('Rule not active for this model')}
-            {out.applicable && (out.matched ? t('Matched') : t('Excluded'))}
+            {!out.applicable && t('Not applicable')}
+            {out.applicable && (
+              <RequestMatchResult
+                result={out.result ?? (out.matched ? 'matched' : 'excluded')}
+              />
+            )}
           </strong>
           {out.input_tokens !== null && (
             <p>

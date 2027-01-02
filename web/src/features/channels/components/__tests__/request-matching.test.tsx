@@ -29,11 +29,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import template from '../../lib/awsb-first-turn.json'
 import {
   buildSettingJSON,
   CHANNEL_FORM_DEFAULT_VALUES,
   type ChannelFormValues,
 } from '../../lib/channel-form'
+import { parseRule, ruleError } from '../../lib/request-matching'
 import { RequestMatching, type MatchingRule } from '../request-matching'
 
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn(), post: vi.fn() } }))
@@ -120,6 +122,9 @@ it('tests unsaved conditions and clears the result when input changes', async ()
   expect(api.post).toHaveBeenCalledWith('/api/channel/request-matching/test', {
     rule: fixture,
     path: '/v1/messages',
+    method: 'POST',
+    user_agent: '',
+    bound: false,
     body,
   })
   fireEvent.change(input, { target: { value: '{}' } })
@@ -156,22 +161,61 @@ it('previews the editable AWSB template without saving it or enabling matching',
   fireEvent.click(screen.getByText('AWSB first-turn template'))
   expect(change).not.toHaveBeenCalled()
   const prompt = await screen.findByRole('alertdialog')
-  fireEvent.click(
-    within(prompt).getByRole('button', { name: 'AWSB first-turn template' })
-  )
+  fireEvent.click(within(prompt).getByRole('button', { name: 'Apply' }))
   expect(change).toHaveBeenCalledWith(
     expect.objectContaining({
       enabled: false,
-      scope: { mode: 'selected', models: ['claude-sonnet-4-6'] },
-      root: expect.objectContaining({
-        children: expect.arrayContaining([
-          expect.objectContaining({
-            field: 'last_user_text_bytes',
-            value: 2048,
-          }),
-        ]),
-      }),
+      version: 2,
+      skip_when_bound: true,
+      scope: { mode: 'all', method: 'POST', path: '/v1/messages' },
+      root: expect.objectContaining({ name: 'AWSB' }),
     })
   )
   expect(api.post).not.toHaveBeenCalled()
+})
+
+it('round trips the full template and rejects ambiguous or unsafe drafts', () => {
+  const raw = JSON.stringify(template)
+  expect(parseRule(raw)).toEqual(template)
+  expect(parseRule(JSON.stringify(fixture))).toEqual(fixture)
+  expect(() => parseRule(raw.replace('{', '{"enabled":false,'))).toThrow()
+  expect(() => parseRule(raw.replace('User-Agent', 'Authorization'))).toThrow()
+  expect(() => parseRule(raw.replace('2047', '"2047"'))).toThrow()
+  expect(() => parseRule(raw.replace('"version":2', '"version":9'))).toThrow()
+  expect(ruleError({ ...template, channel_key: 'not allowed' })).toBeTruthy()
+  expect(
+    ruleError({ ...template, root: { op: 'all', children: [] } })
+  ).toBeTruthy()
+  expect(
+    ruleError({
+      ...template,
+      root: { op: 'all', children: Array(65).fill(fixture.root) },
+    })
+  ).toBeTruthy()
+})
+it('blocks stale export and keeps the previous rule when JSON is invalid', () => {
+  const change = vi.fn(),
+    invalid = vi.fn()
+  render(
+    <RequestMatching
+      value={fixture}
+      models={[]}
+      onChange={change}
+      onInvalid={invalid}
+    />
+  )
+  fireEvent.click(screen.getByText(/Request matching/))
+  fireEvent.click(screen.getByText('JSON'))
+  const editor = screen.getAllByLabelText('body')[0]
+  fireEvent.change(editor, { target: { value: '{' } })
+  expect(change).not.toHaveBeenCalled()
+  expect(invalid).toHaveBeenLastCalledWith(true)
+  expect((screen.getByText('Export JSON') as HTMLButtonElement).disabled).toBe(
+    true
+  )
+  fireEvent.change(editor, {
+    target: { value: JSON.stringify({ ...fixture, enabled: false }) },
+  })
+  expect(change).toHaveBeenLastCalledWith({ ...fixture, enabled: false })
+  expect(invalid).toHaveBeenLastCalledWith(false)
 })

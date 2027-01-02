@@ -14,15 +14,19 @@ import (
 )
 
 type Rule struct {
-	Version int  `json:"version"`
-	Enabled bool `json:"enabled"`
-	Scope   struct {
+	Version       int  `json:"version"`
+	Enabled       bool `json:"enabled"`
+	SkipWhenBound bool `json:"skip_when_bound,omitempty"`
+	Scope         struct {
+		Method string   `json:"method,omitempty"`
+		Path   string   `json:"path,omitempty"`
 		Mode   string   `json:"mode"`
 		Models []string `json:"models,omitempty"`
 	} `json:"scope"`
 	Root *Node `json:"root"`
 }
 type Node struct {
+	Name     string            `json:"name,omitempty"`
 	Op       string            `json:"op"`
 	Source   string            `json:"source,omitempty"`
 	Field    string            `json:"field,omitempty"`
@@ -71,7 +75,30 @@ func Decode(data []byte) (*Rule, error) {
 	if !gjson.GetBytes(data, "enabled").Exists() || (gjson.GetBytes(data, "enabled").Type != gjson.True && gjson.GetBytes(data, "enabled").Type != gjson.False) {
 		return nil, ErrInvalid
 	}
-	if common.Unmarshal(data, &r) != nil || r.Version != 1 || !unique(gjson.ParseBytes(data), 0, nil) {
+	if common.Unmarshal(data, &r) != nil || (r.Version != 1 && r.Version != 2) || !unique(gjson.ParseBytes(data), 0, nil) {
+		return nil, ErrInvalid
+	}
+	raw := gjson.ParseBytes(data)
+	if r.Version == 2 {
+		if !onlyFields(raw, "version", "enabled", "skip_when_bound", "scope", "root") || !onlyFields(raw.Get("scope"), "mode", "method", "path", "models") || !raw.Get("root").Exists() {
+			return nil, ErrInvalid
+		}
+		if skip := raw.Get("skip_when_bound"); skip.Exists() && skip.Type != gjson.True && skip.Type != gjson.False {
+			return nil, ErrInvalid
+		}
+		if models := raw.Get("scope.models"); models.Exists() && !models.IsArray() {
+			return nil, ErrInvalid
+		}
+		if raw.Get("scope.method").Exists() && !slices.Contains([]string{"POST", "GET", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}, r.Scope.Method) {
+			return nil, ErrInvalid
+		}
+		if raw.Get("scope.path").Exists() && (!strings.HasPrefix(r.Scope.Path, "/") || strings.ContainsAny(r.Scope.Path, " ?#\r\n\t") || len(r.Scope.Path) > 256) {
+			return nil, ErrInvalid
+		}
+		if r.Root != nil && !validShape(raw.Get("root"), 1) {
+			return nil, ErrInvalid
+		}
+	} else if r.SkipWhenBound || r.Scope.Method != "" || r.Scope.Path != "" {
 		return nil, ErrInvalid
 	}
 	switch r.Scope.Mode {
@@ -96,10 +123,60 @@ func Decode(data []byte) (*Rule, error) {
 		if r.Enabled {
 			return nil, ErrInvalid
 		}
-	} else if len(r.Root.Children) == 0 || !r.Root.valid(1, &leaves) {
+	} else if len(r.Root.Children) == 0 || !r.Root.valid(1, &leaves, r.Version) {
 		return nil, ErrInvalid
 	}
 	return &r, nil
+}
+
+func onlyFields(v gjson.Result, fields ...string) bool {
+	if !v.IsObject() {
+		return false
+	}
+	ok := true
+	v.ForEach(func(k, x gjson.Result) bool {
+		ok = slices.Contains(fields, k.Str) && (x.Type != gjson.Null || k.Str == "root")
+		return ok
+	})
+	return ok
+}
+
+func validShape(v gjson.Result, depth int) bool {
+	if depth > 9 {
+		return false
+	}
+	if !v.Get("children").Exists() {
+		return onlyFields(v, "op", "source", "field", "type", "value") && (!v.Get("type").Exists() || v.Get("type").Str != "")
+	}
+	if !onlyFields(v, "op", "name", "children") || !v.Get("children").IsArray() || len(v.Get("name").Str) > 128 {
+		return false
+	}
+	for _, child := range v.Get("children").Array() {
+		if !validShape(child, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Rule) InScope(model, method, path string) bool {
+	return r.Applies(model) && (r.Scope.Method == "" || r.Scope.Method == method) && (r.Scope.Path == "" || r.Scope.Path == path)
+}
+
+// Decide is shared by routing and the read-only trial. A bypass is eligible but
+// is not a rule match for same-priority selection.
+func (r *Rule) Decide(in *Input, bound bool, steps *[]Step) string {
+	if !r.InScope(in.Model, in.Method, in.Path) {
+		return "not_applicable"
+	}
+	if r.Version == 2 && r.SkipWhenBound && bound {
+		*steps = append(*steps, Step{Path: "root", Result: "skipped", Reason: "bound_channel"})
+		return "skipped"
+	}
+	if r.Root.EvaluateForChannel(in, r.Version == 1 && bound, steps) {
+		return "matched"
+	}
+	return "excluded"
 }
 
 func (r *Rule) Applies(model string) bool {
@@ -114,20 +191,20 @@ func number(v gjson.Result) (decimal.Decimal, bool) {
 	return d, err == nil && d.Exponent() >= -1024 && d.Exponent() <= 1024
 }
 
-func (n *Node) valid(depth int, leaves *int) bool {
+func (n *Node) valid(depth int, leaves *int, version int) bool {
 	if n.Op == "all" || n.Op == "any" {
-		if depth > 4 || len(n.Children) == 0 || n.Source != "" || n.Field != "" || n.Type != "" || len(n.Value) != 0 {
+		if depth > 4*version || len(n.Children) == 0 || n.Source != "" || n.Field != "" || n.Type != "" || len(n.Value) != 0 {
 			return false
 		}
 		for i := range n.Children {
-			if !n.Children[i].valid(depth+1, leaves) {
+			if !n.Children[i].valid(depth+1, leaves, version) {
 				return false
 			}
 		}
 		return true
 	}
 	*leaves++
-	if *leaves > 32 || len(n.Children) != 0 || len(n.Field) > 256 || strings.ContainsAny(n.Field, "*[]") {
+	if *leaves > 32*version || len(n.Children) != 0 || len(n.Field) > 256 || strings.ContainsAny(n.Field, "*[]") {
 		return false
 	}
 	for part := range strings.SplitSeq(n.Field, ".") {
@@ -136,6 +213,10 @@ func (n *Node) valid(depth int, leaves *int) bool {
 		}
 	}
 	switch n.Source {
+	case "header":
+		if version < 2 || !strings.EqualFold(n.Field, "User-Agent") || n.Type != "string" || (n.Op != "eq" && n.Op != "in") {
+			return false
+		}
 	case "request":
 		if !slices.Contains([]string{"protocol", "path", "model"}, n.Field) || n.Type != "string" {
 			return false
@@ -165,6 +246,17 @@ func (n *Node) valid(depth int, leaves *int) bool {
 	eq := n.Op == "eq" || n.Op == "ne"
 	switch n.Type {
 	case "string":
+		if version == 2 && n.Op == "in" {
+			if !v.IsArray() || len(v.Array()) == 0 {
+				return false
+			}
+			for _, item := range v.Array() {
+				if item.Type != gjson.String || item.Str == "" {
+					return false
+				}
+			}
+			return true
+		}
 		if v.Type != gjson.String {
 			return false
 		}
@@ -176,7 +268,10 @@ func (n *Node) valid(depth int, leaves *int) bool {
 		return eq || n.Op == "contains" || n.Op == "not_contains"
 	case "boolean":
 		return eq && (v.Type == gjson.True || v.Type == gjson.False)
-	case "array":
+	case "array", "object":
+		if n.Type == "object" && version < 2 {
+			return false
+		}
 		if n.Op == "empty" || n.Op == "not_empty" {
 			return len(n.Value) == 0
 		}
@@ -336,15 +431,15 @@ func (s *MessageStats) lookup(field string) (gjson.Result, bool) {
 }
 
 type Input struct {
-	inspected                  bool
-	stats                      *MessageStats
-	Model, Path, Protocol      string
-	Body                       []byte
-	Estimate                   func() (int, bool)
-	parsed, available, counted bool
-	doc                        gjson.Result
-	keys                       map[string]bool
-	Tokens                     *int `json:"-"`
+	inspected                                bool
+	stats                                    *MessageStats
+	Model, Path, Protocol, Method, UserAgent string
+	Body                                     []byte
+	Estimate                                 func() (int, bool)
+	parsed, available, counted               bool
+	doc                                      gjson.Result
+	keys                                     map[string]bool
+	Tokens                                   *int `json:"-"`
 }
 
 func (in *Input) Prepare() bool {
@@ -359,6 +454,8 @@ func (in *Input) Prepare() bool {
 
 func (in *Input) lookup(n *Node) (gjson.Result, bool) {
 	switch n.Source {
+	case "header":
+		return gjson.Result{Type: gjson.String, Str: in.UserAgent}, in.UserAgent != ""
 	case "request":
 		s := map[string]string{"protocol": in.Protocol, "model": in.Model, "path": in.Path}[n.Field]
 		return gjson.Result{Type: gjson.String, Str: s}, s != ""
@@ -430,6 +527,13 @@ func (n *Node) compare(in *Input) (bool, string) {
 	case "string":
 		if v.Type == gjson.String {
 			switch op {
+			case "in":
+				for _, item := range want.Array() {
+					if item.Str == v.Str {
+						return true, ""
+					}
+				}
+				return false, failed
 			case "eq", "ne":
 				return (v.Str == want.Str) == (op == "eq"), failed
 			case "contains", "not_contains":
@@ -443,8 +547,8 @@ func (n *Node) compare(in *Input) (bool, string) {
 			return (v.Type == want.Type) == (op == "eq"), failed
 		}
 	default:
-		if n.Type == "array" {
-			if !v.IsArray() {
+		if n.Type == "array" || n.Type == "object" {
+			if n.Type == "array" && !v.IsArray() || n.Type == "object" && !v.IsObject() {
 				return false, "type_mismatch"
 			}
 			size := 0

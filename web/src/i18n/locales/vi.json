@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Bound channel": "Kênh đã liên kết",
+    "One of": "Một trong",
+    "One value per line": "Mỗi dòng một giá trị",
+    "Export JSON": "Xuất JSON",
+    "Import JSON": "Nhập JSON",
+    "Upgrade to v2": "Nâng cấp lên v2",
+    "Review the full rule before replacing the draft. Save the channel to apply.": "Kiểm tra quy tắc trước khi thay bản nháp. Lưu kênh để áp dụng.",
+    "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.": "Xuất v1 trước. V2 thay miễn trừ một phần bằng công tắc.",
+    "Skip matching for the bound channel": "Bỏ qua đối chiếu cho kênh đã liên kết",
+    "HTTP method": "Phương thức HTTP",
+    "Scope path": "Đường dẫn áp dụng",
+    "Simulate a bound channel": "Mô phỏng kênh đã liên kết",
+    "Not applicable": "Không áp dụng",
     "String": "Chuỗi",
     "Integer": "Số nguyên",
     "Array": "Mảng",

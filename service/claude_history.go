@@ -107,11 +107,10 @@ func (r *requestRoute) prepareClaudeHistory(c *gin.Context) {
 	r.continuation = r.input.MessageStats().HasAssistantHistory && r.preferred > 0
 }
 
-// RecordClaudeConversation runs after client-facing signature conversion but
-// before the first byte is written. Immediate follow-ups can already resolve it.
+// Only persist the client-visible history after the complete reply was written.
 func RecordClaudeConversation(c *gin.Context, response []byte) {
 	route := currentRoute(c)
-	if route == nil || route.history == nil {
+	if route == nil || route.history == nil || c.Request != nil && c.Request.Context().Err() != nil || !gjson.ValidBytes(response) || gjson.GetBytes(response, "error").Exists() {
 		return
 	}
 	id := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
@@ -126,6 +125,6 @@ func RecordClaudeConversation(c *gin.Context, response []byte) {
 	if err := claudeHistoryCache().SetWithTTL(hex.EncodeToString(h.digest[:]), id, h.ttl); err != nil {
 		common.SysError("Claude conversation channel cache write failed")
 	}
-	RecordChannelAffinity(c, route.firstSelected)
+	RecordChannelAffinity(c, id)
 	route.affinityRecorded = true
 }

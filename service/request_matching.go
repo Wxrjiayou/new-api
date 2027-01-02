@@ -89,7 +89,7 @@ type requestRoute struct {
 	continuation     bool
 	signed           bool
 	affinityRecorded bool
-	firstSelected    int
+	version2         bool
 	historyChecked   bool
 	pinned           bool
 }
@@ -112,13 +112,18 @@ func (r *requestRoute) add(c *gin.Context, group, name string, ch *model.Channel
 		r.decisions = append(r.decisions, routeDecision{ch.Id, "invalid_config", nil})
 		return
 	}
-	matched := rule.Applies(name)
+	var method, path string
+	if c.Request != nil {
+		method, path = c.Request.Method, c.Request.URL.Path
+	}
+	matched := rule.InScope(name, method, path)
 	if matched {
+		r.version2 = r.version2 || rule.Version == 2
 		if r.input == nil {
 			var data []byte
-			path := ""
+
 			if c.Request != nil {
-				path = c.Request.URL.Path
+
 				if c.Request.Body != nil && !strings.HasPrefix(c.ContentType(), "multipart/") {
 					if store, e := common.GetBodyStorage(c); e == nil {
 						if raw, readErr := store.Bytes(); readErr == nil {
@@ -128,19 +133,30 @@ func (r *requestRoute) add(c *gin.Context, group, name string, ch *model.Channel
 				}
 			}
 			r.input = NewMatchingInput(name, path, "", data)
+			r.input.Method = method
+			if c.Request != nil {
+				var agents []string
+				for key, values := range c.Request.Header {
+					if strings.EqualFold(key, "User-Agent") {
+						agents = append(agents, values...)
+					}
+				}
+				if len(agents) == 1 {
+					r.input.UserAgent = agents[0]
+				}
+			}
 		}
-		if !r.historyChecked && rule.Root.FirstTurnOnly() {
+		if !r.historyChecked && !r.pinned && (rule.Version == 2 || rule.Root.FirstTurnOnly()) {
 			r.historyChecked = true
 			r.prepareClaudeHistory(c)
 		}
-		d := routeDecision{Channel: ch.Id, Result: "matched"}
-		if !rule.Root.EvaluateForChannel(r.input, ch.Id == r.preferred, &d.Steps) {
-			d.Result = "excluded"
-		}
+		d := routeDecision{Channel: ch.Id}
+		d.Result = rule.Decide(r.input, ch.Id == r.preferred || (r.pinned && rule.Version == 2), &d.Steps)
 		r.decisions = append(r.decisions, d)
-		if d.Result != "matched" {
+		if d.Result == "excluded" {
 			return
 		}
+		matched = d.Result == "matched"
 	}
 	r.groups[group] = append(r.groups[group], routeCandidate{ch, matched})
 }
@@ -272,9 +288,6 @@ func (r *requestRoute) pick(c *gin.Context, g string) (*model.Channel, error) {
 			if r.history != nil && r.history.hit {
 				RequestPolicy(c).AddEvent(PolicyEvent{ChannelID: chosen.Id, Group: g, Decision: PolicyDecision{Action: "match", Reason: "affinity_continuation", Source: "claude_history"}})
 			}
-		}
-		if r.firstSelected == 0 {
-			r.firstSelected = chosen.Id
 		}
 		r.preferred = 0
 		return fresh, nil

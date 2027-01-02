@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Bound channel": "已绑定渠道",
+    "One of": "属于列表",
+    "One value per line": "每行一个值",
+    "Export JSON": "导出 JSON",
+    "Import JSON": "导入 JSON",
+    "Upgrade to v2": "升级到 v2",
+    "Review the full rule before replacing the draft. Save the channel to apply.": "确认后仅替换草稿，保存渠道后生效。请检查完整规则。",
+    "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.": "请先导出 v1 备份。v2 使用显式开关代替原来的部分豁免。",
+    "Skip matching for the bound channel": "已有有效渠道绑定时跳过匹配",
+    "HTTP method": "HTTP 方法",
+    "Scope path": "适用路径",
+    "Simulate a bound channel": "模拟已绑定当前渠道",
+    "Not applicable": "不适用",
     "String": "字符串",
     "Integer": "整数",
     "Array": "数组",

@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Bound channel": "Привязанный канал",
+    "One of": "Один из",
+    "One value per line": "По одному значению в строке",
+    "Export JSON": "Экспорт JSON",
+    "Import JSON": "Импорт JSON",
+    "Upgrade to v2": "Обновить до v2",
+    "Review the full rule before replacing the draft. Save the channel to apply.": "Проверьте правило перед заменой черновика. Сохраните канал для применения.",
+    "Export v1 first. Version 2 replaces partial exemptions with an explicit switch.": "Сначала экспортируйте v1. В v2 переключатель заменяет частичные исключения.",
+    "Skip matching for the bound channel": "Пропустить проверку привязанного канала",
+    "HTTP method": "Метод HTTP",
+    "Scope path": "Путь применения",
+    "Simulate a bound channel": "Имитировать привязку канала",
+    "Not applicable": "Неприменимо",
     "String": "Строка",
     "Integer": "Целое число",
     "Array": "Массив",
