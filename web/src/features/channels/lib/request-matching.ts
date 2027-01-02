@@ -57,6 +57,7 @@ export const presets: Record<string, string> = {
   'body.cache_control': 'presence',
   'body.messages': 'array',
 }
+export const userAgentOps = ['eq', 'in', 'regex']
 export const ops: Record<string, string[]> = {
   string: ['eq', 'ne', 'contains', 'not_contains', 'regex', 'in'],
   number: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte'],
@@ -217,7 +218,7 @@ export function ruleError(rule: unknown): string {
         version === 1 ||
         field.toLowerCase() !== 'user-agent' ||
         type !== 'string' ||
-        !['eq', 'in'].includes(op)
+        !userAgentOps.includes(op)
       ) {
         return `${path}.field`
       }
@@ -252,7 +253,8 @@ export function ruleError(rule: unknown): string {
     }
     if (type === 'string') {
       return typeof value === 'string' &&
-        (op !== 'regex' || bytes(value) <= 512)
+        (op !== 'regex' ||
+          (bytes(value) <= 512 && (source !== 'header' || value !== '')))
         ? ''
         : `${path}.value`
     }

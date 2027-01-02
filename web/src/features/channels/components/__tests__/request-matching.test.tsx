@@ -174,6 +174,61 @@ it('previews the editable AWSB template without saving it or enabling matching',
   expect(api.post).not.toHaveBeenCalled()
 })
 
+it('edits and tests a v2 User-Agent regex using the draft rule', async () => {
+  const ua = {
+    source: 'header',
+    field: 'User-Agent',
+    type: 'string',
+    op: 'in',
+    value: ['client'],
+  }
+  function Form() {
+    const [rule, setRule] = useState<MatchingRule>({
+      ...fixture,
+      version: 2,
+      root: { op: 'all', children: [ua] },
+    })
+    return <RequestMatching models={[]} value={rule} onChange={setRule} />
+  }
+  render(<Form />)
+  fireEvent.click(screen.getByText(/Request matching/))
+  const operator = screen.getByLabelText('Operator')
+  expect(within(operator).getByText('Regular expression')).toBeTruthy()
+  fireEvent.change(operator, { target: { value: 'regex' } })
+  const body = '{"model":"opus","stream":true}'
+  fireEvent.change(screen.getByLabelText('body'), { target: { value: body } })
+  expect((screen.getByText('Test draft') as HTMLButtonElement).disabled).toBe(
+    true
+  )
+  fireEvent.change(screen.getByLabelText('Value'), {
+    target: { value: '^claude-.*$' },
+  })
+  fireEvent.change(screen.getByLabelText('User-Agent'), {
+    target: { value: 'claude-cli/1' },
+  })
+  vi.mocked(api.post).mockResolvedValue({
+    data: {
+      success: true,
+      data: { matched: true, applicable: true, steps: [], input_tokens: null },
+    },
+  })
+  fireEvent.click(screen.getByText('Test draft'))
+  await screen.findByText('Matched')
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/request-matching/test',
+    expect.objectContaining({
+      body,
+      user_agent: 'claude-cli/1',
+      rule: expect.objectContaining({
+        root: {
+          op: 'all',
+          children: [{ ...ua, op: 'regex', value: '^claude-.*$' }],
+        },
+      }),
+    })
+  )
+})
+
 it('round trips the full template and rejects ambiguous or unsafe drafts', () => {
   const raw = JSON.stringify(template)
   expect(parseRule(raw)).toEqual(template)

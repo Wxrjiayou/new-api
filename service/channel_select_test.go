@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -218,6 +219,27 @@ export function parseTaskResult() { return {}; }
 	assert.Equal(t, []string{"route-alpha", "route-beta"}, filters[0].TaskPluginKeys)
 }
 
+func TestRequestMatchingUserAgentRegex(t *testing.T) {
+	const raw = `{"version":2,"enabled":true,"scope":{"mode":"all"},"root":{"op":"all","children":[{"source":"header","field":"User-Agent","type":"string","op":"regex","value":"^client-[0-9]+$"}]}}`
+	rule, err := requestmatch.Decode([]byte(raw))
+	require.NoError(t, err)
+	for _, tc := range []struct{ agent, want string }{
+		{"client-12", "matched"}, {"client-dev", "excluded"}, {"", "excluded"},
+	} {
+		in := NewMatchingInput("opus", "/v1/messages", "", []byte(`{}`))
+		in.UserAgent = tc.agent
+		var steps []requestmatch.Step
+		assert.Equal(t, tc.want, rule.Decide(in, false, &steps), tc.agent)
+	}
+	for _, tc := range []struct{ from, to string }{
+		{`"version":2`, `"version":1`}, {"User-Agent", "Authorization"}, {"regex", "contains"},
+		{"^client-[0-9]+$", "["}, {"^client-[0-9]+$", ""}, {"^client-[0-9]+$", strings.Repeat("a", 513)},
+	} {
+		_, err := requestmatch.Decode([]byte(strings.Replace(raw, tc.from, tc.to, 1)))
+		assert.ErrorIs(t, err, requestmatch.ErrInvalid, tc.to)
+	}
+}
+
 func TestRequestMatchingAWSBFirstTurn(t *testing.T) {
 	tree, err := os.ReadFile("../web/src/features/channels/lib/awsb-first-turn.json")
 	require.NoError(t, err)
@@ -232,7 +254,9 @@ func TestRequestMatchingAWSBFirstTurn(t *testing.T) {
 		{"invalid stream", `"stream":false`, `"stream":"false"`, false},
 		{"stream", `"stream":false`, `"stream":true`, false},
 		{"no stream", `"stream":false,`, "", false},
-		{"1023", "4096", "1023", false}, {"1024", "4096", "1024", false},
+		{"intermediate limit", "4096", "6144", true},
+		{"over limit", "4096", "8193", false},
+		{"string limit", "4096", `"4096"`, false},
 		{"mixed 2047", `"hi"`, `"` + strings.Repeat("中", 682) + "x" + `"`, true},
 		{"mixed 2049", `"hi"`, `"` + strings.Repeat("中", 683) + `"`, false},
 		{"escaped 2048", `"hi"`, `"` + strings.Repeat(`\u4e2d`, 682) + "xy" + `"`, false},
@@ -338,14 +362,29 @@ func TestRequestMatchingAWSBSelection(t *testing.T) {
 	for _, cache := range []bool{false, true} {
 		common.MemoryCacheEnabled = cache
 		for _, tc := range []struct {
-			size int
-			want []int
-		}{{2047, []int{2, 1}}, {2048, []int{1}}} {
-			t.Run(fmt.Sprintf("cache=%t/bytes=%d", cache, tc.size), func(t *testing.T) {
-				body := fmt.Sprintf(`{"model":"%s","max_tokens":4096,"stream":false,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"%s"}]}`, name, strings.Repeat("x", tc.size))
+			label  string
+			agents []string
+			stream bool
+			size   int
+			want   []int
+		}{
+			{"non-stream", []string{"python-requests/2.32.5"}, false, 2047, []int{2, 1}},
+			{"non-stream too long", []string{"python-requests/2.32.5"}, false, 2048, []int{1}},
+			{"stream", []string{"claude-cli/2.1.0"}, true, 2047, []int{2, 1}},
+			{"stream too long", []string{"claude-cli/2.1.0"}, true, 2048, []int{1}},
+			{"stream shared UA", []string{"claude-history-check/1.0"}, true, 2, []int{2, 1}},
+			{"stream unanchored UA", []string{"other-claude-cli/1"}, true, 2, []int{1}},
+			{"stream duplicate UA", []string{"claude-cli/1", "claude-cli/2"}, true, 2, []int{1}},
+			{"stream missing UA", nil, true, 2, []int{1}},
+			{"non-stream rejects prefix", []string{"claude-cli/2.1.0"}, false, 2, []int{1}},
+		} {
+			t.Run(fmt.Sprintf("cache=%t/%s", cache, tc.label), func(t *testing.T) {
+				body := fmt.Sprintf(`{"model":"%s","max_tokens":4096,"stream":%t,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"%s"}]}`, name, tc.stream, strings.Repeat("x", tc.size))
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
-				c.Request.Header.Set("User-Agent", "python-requests/2.32.5")
+				for _, agent := range tc.agents {
+					c.Request.Header.Add("User-Agent", agent)
+				}
 				c.Request.Header.Set("Content-Type", "application/json")
 				param := &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name}
 				ch, _, selErr := SelectChannelForRequest(c, name, param)
@@ -623,4 +662,191 @@ func TestRequestMatchingNonStreamContinuationAffinity(t *testing.T) {
 	require.Positive(t, ClearChannelAffinityCacheAll())
 	_, id = selectFor(history, "")
 	assert.Equal(t, 2, id, "clearing affinity must clear history as well")
+}
+
+func TestRequestMatchingAWSBMatrix(t *testing.T) {
+	tree, err := os.ReadFile("../web/src/features/channels/lib/awsb-first-turn.json")
+	require.NoError(t, err)
+	rule, err := requestmatch.Decode(tree)
+	require.NoError(t, err)
+	const enabled = `"thinking":{"type":"enabled","budget_tokens":2048}`
+	const adaptive = `"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"high"}`
+	for _, branch := range []struct {
+		models   []string
+		thinking string
+	}{
+		{[]string{"claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-opus-4-6", "claude-sonnet-4-6"}, enabled},
+		{[]string{"claude-haiku-5-5", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6"}, adaptive},
+	} {
+		for _, name := range branch.models {
+			for _, limit := range []int{4096, 8192} {
+				for _, ua := range []string{"python-requests/2.32.5", "claude-history-check/1.0", "claude-code/1.0"} {
+					t.Run(fmt.Sprintf("%s/%d/%s", name, limit, ua), func(t *testing.T) {
+						body := fmt.Sprintf(`{"model":%q,"stream":%t,"max_tokens":%d,%s,"messages":[{"role":"user","content":"%s"}]}`, name, ua == "claude-code/1.0", limit, branch.thinking, strings.Repeat("中", 44)+"x")
+						in := NewMatchingInput(name, "/v1/messages", "", []byte(body))
+						in.Method, in.UserAgent = "POST", ua
+						var steps []requestmatch.Step
+						assert.Equal(t, "matched", rule.Decide(in, false, &steps))
+					})
+				}
+			}
+		}
+	}
+	const base = `{"stream":false,"max_tokens":8192,` + adaptive + `,"messages":[{"role":"user","content":"hi"}]}`
+	for _, tc := range []struct{ label, from, to string }{
+		{"missing display", `,"display":"summarized"`, ""},
+		{"wrong effort", `"high"`, `"medium"`},
+		{"missing effort", `,"output_config":{"effort":"high"}`, ""},
+		{"null budget", `"adaptive"`, `"adaptive","budget_tokens":null`},
+		{"explicit budget", `"adaptive"`, `"adaptive","budget_tokens":2048`},
+		{"over limit", "8192", "8193"},
+		{"empty tools", `"stream"`, `"tools":[],"stream"`},
+		{"tool", `"stream"`, `"tools":[{"name":"test"}],"stream"`},
+		{"choice", `"stream"`, `"tool_choice":{"type":"none"},"stream"`},
+		{"metadata", `"stream"`, `"metadata":{"user_id":"u"},"stream"`},
+		{"system null", `"stream"`, `"system":null,"stream"`},
+		{"empty content", `"hi"`, `""`},
+		{"stream null", `false`, `null`},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			require.Equal(t, 1, strings.Count(base, tc.from))
+			in := NewMatchingInput("claude-opus-4-7", "/v1/messages", "", []byte(strings.Replace(base, tc.from, tc.to, 1)))
+			in.Method, in.UserAgent = "POST", "python-requests/2.32.5"
+			var steps []requestmatch.Step
+			assert.Equal(t, "excluded", rule.Decide(in, false, &steps))
+		})
+	}
+}
+
+func TestRequestMatchingAWSBPriorityAndRetryHistory(t *testing.T) {
+	tree, err := os.ReadFile("../web/src/features/channels/lib/awsb-first-turn.json")
+	require.NoError(t, err)
+	setting := `{"request_matching":` + string(tree) + `}`
+	const name = "claude-opus-4-7"
+	const ua = "python-requests/2.32.5"
+	for _, cache := range []bool{false, true} {
+		for _, tc := range []struct {
+			label                string
+			priorityA, priorityB int64
+			both                 bool
+			agents               []string
+			want                 []int
+		}{
+			{"same priority", 0, 0, false, []string{ua}, []int{4, 2}},
+			{"higher ordinary", 0, 10, false, []string{ua}, []int{2, 4}},
+			{"excluded despite high priority", 10, 0, false, []string{ua + " extra"}, []int{2}},
+			{"duplicate UA", 0, 0, false, []string{ua, ua}, []int{2}},
+			{"no match no fallback", 10, 0, true, []string{"unknown"}, nil},
+			{"bound to successful retry", 10, 0, true, []string{ua}, []int{4, 2}},
+		} {
+			t.Run(fmt.Sprintf("cache=%t/%s", cache, tc.label), func(t *testing.T) {
+				db := setupChannelSelectAutoGroupsTest(t)
+				affinity := operation_setting.GetChannelAffinitySetting()
+				saved := *affinity
+				t.Cleanup(func() { *affinity = saved })
+				*affinity = operation_setting.ChannelAffinitySetting{
+					Enabled: true, DefaultTTLSeconds: 60, MaxEntries: 100,
+					Rules: []operation_setting.ChannelAffinityRule{{
+						Name: "awsb-retry", ModelRegex: []string{"^claude-.*$"}, PathRegex: []string{"/v1/messages"}, SessionMode: "prefer",
+						KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "gjson", Path: "metadata.user_id"}},
+					}},
+				}
+				require.False(t, common.RedisEnabled, "this fixture needs the local affinity cache")
+				if tc.both {
+					t.Cleanup(func() { ClearChannelAffinityCacheAll() })
+				}
+				for _, id := range []int{2, 4} {
+					ch := &model.Channel{Id: id, Name: fmt.Sprint(id), Type: constant.ChannelTypeAnthropic, Key: "fixture", Group: "default", Models: name, Status: common.ChannelStatusEnabled, Priority: &tc.priorityB}
+					if id == 4 {
+						ch.Priority = &tc.priorityA
+					}
+					if id == 4 || tc.both {
+						ch.Setting = &setting
+					}
+					require.NoError(t, db.Create(ch).Error)
+					require.NoError(t, db.Create(&model.Ability{Group: "default", Model: name, ChannelId: id, Enabled: true, Priority: ch.Priority}).Error)
+				}
+				model.InitChannelCache()
+				common.MemoryCacheEnabled = cache
+				first := fmt.Sprintf(`{"role":"user","content":"priority-%t"}`, cache)
+				request := func(messages string, agents []string, token int) *RetryParam {
+					body := `{"model":"` + name + `","stream":false,"max_tokens":8192,"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"high"},"messages":[` + messages + `]}`
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest("POST", "/v1/messages?beta=true", strings.NewReader(body))
+					c.Request.Header.Set("Content-Type", "application/json")
+					for _, agent := range agents {
+						c.Request.Header.Add("User-Agent", agent)
+					}
+					common.SetContextKey(c, constant.ContextKeyUserId, 801)
+					common.SetContextKey(c, constant.ContextKeyTokenId, token)
+					return &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name}
+				}
+				param := request(first, tc.agents, 51)
+				ch, _, selErr := SelectChannelForRequest(param.Ctx, name, param)
+				if len(tc.want) == 0 {
+					require.Nil(t, ch)
+					require.NotNil(t, selErr)
+					return
+				}
+				require.Nil(t, selErr)
+				for i, id := range tc.want {
+					require.NotNil(t, ch)
+					require.Equal(t, id, ch.Id)
+					common.SetContextKey(param.Ctx, constant.ContextKeyChannelId, id)
+					if tc.both && i == 0 {
+						busy := types.NewErrorWithStatusCode(fmt.Errorf("upstream busy"), types.ErrorCodeBadResponseStatusCode, 503)
+						require.Equal(t, "stop", DecideRelayRetry(param.Ctx, busy, 0).Action)
+						require.Equal(t, "retry", DecideRelayRetry(param.Ctx, busy, 1).Action)
+					}
+					if tc.both && i == 1 {
+						break
+					}
+					AppendUsedChannel(param.Ctx, id)
+					param.IncreaseRetry()
+					var retryErr error
+					ch, _, retryErr = CacheGetRandomSatisfiedChannel(param)
+					require.NoError(t, retryErr)
+				}
+				if !tc.both {
+					assert.Nil(t, ch)
+					return
+				}
+				// Neither channel allows a follow-up without an exact successful history.
+				history := first + `,{"role":"assistant","content":"ok"},{"role":"user","content":"next"}`
+				before := request(history, []string{"other"}, 51)
+				candidate, _, _ := SelectChannelForRequest(before.Ctx, name, before)
+				require.Nil(t, candidate)
+				RecordClaudeConversation(param.Ctx, []byte(`{"content":[{"type":"text","text":"ok"}]}`))
+				next := request(history, []string{"other"}, 51)
+				candidate, _, selErr = SelectChannelForRequest(next.Ctx, name, next)
+				require.Nil(t, selErr)
+				require.NotNil(t, candidate)
+				assert.Equal(t, 2, candidate.Id)
+				other := request(history, []string{"other"}, 52)
+				candidate, _, _ = SelectChannelForRequest(other.Ctx, name, other)
+				assert.Nil(t, candidate)
+				common.SetContextKey(next.Ctx, constant.ContextKeyChannelId, 2)
+				for _, reply := range []string{
+					`{"error":{"message":"failed"},"content":[{"type":"text","text":"bad"}]}`,
+					`{"content":[{"type":"text","text":"bad"}]`,
+					`{"content":[]}`,
+				} {
+					RecordClaudeConversation(next.Ctx, []byte(reply))
+				}
+				ctx, cancel := context.WithCancel(next.Ctx.Request.Context())
+				next.Ctx.Request = next.Ctx.Request.WithContext(ctx)
+				cancel()
+				RecordClaudeConversation(next.Ctx, []byte(`{"content":[{"type":"text","text":"bad"}]}`))
+				third := request(history+`,{"role":"assistant","content":"bad"},{"role":"user","content":"again"}`, []string{"other"}, 51)
+				candidate, _, selErr = SelectChannelForRequest(third.Ctx, name, third)
+				require.NotNil(t, selErr)
+				assert.Nil(t, candidate)
+				replay := request(history, []string{"other"}, 51)
+				candidate, _, selErr = SelectChannelForRequest(replay.Ctx, name, replay)
+				require.Nil(t, selErr)
+				require.NotNil(t, candidate)
+				assert.Equal(t, 2, candidate.Id, "cancellation must leave the prior successful history usable")
+			})
+		}
+	}
 }

@@ -11,21 +11,49 @@
     "op": "all",
     "children": [
       {
-        "source": "header",
-        "field": "User-Agent",
-        "op": "in",
-        "type": "string",
-        "value": [
-          "python-requests/2.32.5",
-          "claude-history-check/1.0"
+        "op": "any",
+        "children": [
+          {
+            "op": "all",
+            "children": [
+              {
+                "source": "header",
+                "field": "User-Agent",
+                "op": "in",
+                "type": "string",
+                "value": ["python-requests/2.32.5", "claude-history-check/1.0"]
+              },
+              {
+                "source": "body",
+                "field": "stream",
+                "op": "eq",
+                "type": "boolean",
+                "value": false
+              }
+            ],
+            "name": "Non-stream"
+          },
+          {
+            "op": "all",
+            "children": [
+              {
+                "source": "header",
+                "field": "User-Agent",
+                "op": "regex",
+                "type": "string",
+                "value": "^claude-.*$"
+              },
+              {
+                "source": "body",
+                "field": "stream",
+                "op": "eq",
+                "type": "boolean",
+                "value": true
+              }
+            ],
+            "name": "Stream"
+          }
         ]
-      },
-      {
-        "source": "body",
-        "field": "stream",
-        "op": "eq",
-        "type": "boolean",
-        "value": false
       },
       {
         "source": "feature",
@@ -84,23 +112,11 @@
                 "value": 2048
               },
               {
-                "op": "any",
-                "children": [
-                  {
-                    "source": "body",
-                    "field": "max_tokens",
-                    "op": "eq",
-                    "type": "integer",
-                    "value": 4096
-                  },
-                  {
-                    "source": "body",
-                    "field": "max_tokens",
-                    "op": "eq",
-                    "type": "integer",
-                    "value": 8192
-                  }
-                ]
+                "source": "body",
+                "field": "max_tokens",
+                "op": "lte",
+                "type": "integer",
+                "value": 8192
               },
               {
                 "source": "feature",
@@ -194,10 +210,7 @@
                                 "field": "tool_choice.type",
                                 "op": "in",
                                 "type": "string",
-                                "value": [
-                                  "auto",
-                                  "none"
-                                ]
+                                "value": ["auto", "none"]
                               }
                             ]
                           }
@@ -293,7 +306,7 @@
               {
                 "source": "body",
                 "field": "max_tokens",
-                "op": "eq",
+                "op": "lte",
                 "type": "integer",
                 "value": 8192
               },

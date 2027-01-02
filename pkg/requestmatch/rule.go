@@ -214,7 +214,7 @@ func (n *Node) valid(depth int, leaves *int, version int) bool {
 	}
 	switch n.Source {
 	case "header":
-		if version < 2 || !strings.EqualFold(n.Field, "User-Agent") || n.Type != "string" || (n.Op != "eq" && n.Op != "in") {
+		if version < 2 || !strings.EqualFold(n.Field, "User-Agent") || n.Type != "string" || !slices.Contains([]string{"eq", "in", "regex"}, n.Op) {
 			return false
 		}
 	case "request":
@@ -261,6 +261,9 @@ func (n *Node) valid(depth int, leaves *int, version int) bool {
 			return false
 		}
 		if n.Op == "regex" && len(v.Str) <= 512 {
+			if n.Source == "header" && v.Str == "" {
+				return false
+			}
 			var err error
 			n.pattern, err = regexp.Compile(v.Str)
 			return err == nil

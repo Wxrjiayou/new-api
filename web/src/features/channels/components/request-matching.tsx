@@ -36,6 +36,7 @@ import awsbFirstTurn from '../lib/awsb-first-turn.json'
 import {
   methods,
   ops,
+  userAgentOps,
   presets,
   parseRule,
   ruleError,
@@ -290,7 +291,7 @@ function Conditions({
               label={t('Operator')}
               options={
                 child.source === 'header'
-                  ? ['eq', 'in']
+                  ? userAgentOps
                   : (ops[kind] ?? []).filter((o) => version === 2 || o !== 'in')
               }
               value={child.op}
