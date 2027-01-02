@@ -363,7 +363,7 @@ export const meta = {
   usageProfiles: capabilityUsageProfiles(VIDEO_MODELS, seedanceUsageSchema, seedanceUsageExamples).concat(
     capabilityUsageProfiles(IMAGE_MODELS, seedreamUsageSchema, seedreamUsageExamples)
   ),
-  // Ark's own paths; the gateway also serves each under /doubao.
+  // Ark and FullPeace paths also have /doubao aliases.
   routes: [
     // Asset operations use the token's group and keep the upstream asset IDs.
     { method: "POST", path: "/v3/library/assets", type: "asset" },
@@ -377,6 +377,18 @@ export const meta = {
     { method: "POST", path: "/v3/assets/:action", type: "asset" },
     { method: "GET", path: "/v3/assets/:id", type: "asset" },
     { method: "DELETE", path: "/v3/assets/:id", type: "asset" },
+    // Gravity uses its own Action and REST paths without gateway aliases.
+    { method: "POST", path: "/doubao/api/v3/assets", type: "asset" },
+    { method: "POST", path: "/v1/assets", type: "asset" },
+    { method: "GET", path: "/v1/assets", type: "asset" },
+    { method: "GET", path: "/v1/assets/:id", type: "asset" },
+    { method: "PATCH", path: "/v1/assets/:id", type: "asset" },
+    { method: "DELETE", path: "/v1/assets/:id", type: "asset" },
+    { method: "POST", path: "/v1/asset-groups", type: "asset" },
+    { method: "GET", path: "/v1/asset-groups", type: "asset" },
+    { method: "GET", path: "/v1/asset-groups/:id", type: "asset" },
+    { method: "PATCH", path: "/v1/asset-groups/:id", type: "asset" },
+    { method: "DELETE", path: "/v1/asset-groups/:id", type: "asset" },
     { method: "POST", path: "/api/v3/contents/generations/tasks", type: "submit", decode: "createTask", render: "taskCreated" },
     { method: "GET", path: "/api/v3/contents/generations/tasks/:task_id", type: "query", render: "taskStatus" },
     // The vendor image API answers synchronously and has no task to re-query;

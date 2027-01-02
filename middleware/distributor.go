@@ -46,7 +46,17 @@ func DistributeDoubaoAsset(c *gin.Context) {
 		TaskPluginKey:          "doubao",
 		TaskPluginChannelTypes: []int{constant.ChannelTypeDoubaoVideo, constant.ChannelTypeVolcEngine},
 	})
-	selected, selectedGroup, err := model.SelectAssetChannel(groups, constraints)
+	value, _ := c.Get(jsplugin.ContextKeyPinnedRoute)
+	pinned, ok := value.(jsplugin.PinnedRoute)
+	if !ok || pinned.Route.Type != jsplugin.RouteTypeAsset {
+		abortWithOpenAiMessage(c, http.StatusBadRequest, "Invalid Doubao asset route")
+		return
+	}
+	protocol := "fullpeace"
+	if pinned.Route.IsGravityAsset() {
+		protocol = "gravity"
+	}
+	selected, selectedGroup, err := model.SelectAssetChannel(groups, constraints, protocol)
 	if err != nil || selected == nil {
 		abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "No available Doubao asset channel")
 		return

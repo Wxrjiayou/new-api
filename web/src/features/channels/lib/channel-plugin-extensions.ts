@@ -36,6 +36,19 @@ export const LEGACY_TASK_PLUGIN_KEYS: Readonly<
   55: 'sora',
 }
 
+export function supportsDoubaoAssets(
+  type: number,
+  pluginKey?: string,
+  extensionKeys?: string[]
+): boolean {
+  return (
+    type === 45 ||
+    LEGACY_TASK_PLUGIN_KEYS[type] === 'doubao' ||
+    (type === CHANNEL_TYPE_TASK_PLUGIN && pluginKey === 'doubao') ||
+    (type === CHANNEL_TYPE_NEW_API && !!extensionKeys?.includes('doubao'))
+  )
+}
+
 export function supportsChannelPluginExtensions(channelType: number): boolean {
   return (
     channelType !== CHANNEL_TYPE_TASK_PLUGIN &&

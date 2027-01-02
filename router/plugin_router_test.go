@@ -898,7 +898,12 @@ func TestDoubaoAssetForwarding(t *testing.T) {
 	exhausted.ChannelInfo.IsMultiKey = true
 	exhausted.ChannelInfo.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
 	exhausted.Priority = common.GetPointer(int64(99))
-	for _, candidate := range []*model.Channel{low, other, disabled, unrelated, zero, exhausted} {
+	gravity := h.pluginChannel("doubao", "gravity")
+	gravitySettings := gravity.GetSetting()
+	gravitySettings.DoubaoAssetProtocol = "gravity"
+	gravity.SetSetting(gravitySettings)
+	gravity.Priority = common.GetPointer(int64(99))
+	for _, candidate := range []*model.Channel{low, other, disabled, unrelated, zero, exhausted, gravity} {
 		require.NoError(t, candidate.Insert())
 	}
 	model.InitChannelCache()
@@ -986,6 +991,114 @@ func TestDoubaoAssetForwarding(t *testing.T) {
 	var tasks int64
 	require.NoError(t, model.DB.Model(&model.Task{}).Count(&tasks).Error)
 	assert.Zero(t, tasks)
+}
+
+func TestDoubaoGravityAssets(t *testing.T) {
+	h := newRelayHarness(t)
+	doubao, found := jsplugin.DefaultRegistry.Get("doubao")
+	require.True(t, found)
+	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{doubao}, productionPluginRouteHandlers)
+	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch, controller.RelayNotFound)
+	const reply = `{"data":{"id":"asset-1"}}`
+	h.upstream.respond = func(w http.ResponseWriter, _ int, request capturedRequest) {
+		if request.Method == "DELETE" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, reply)
+	}
+	send := func(method, path, body, contentType string) *httptest.ResponseRecorder {
+		h.upstream.reset()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		outer.ServeHTTP(rec, req)
+		return rec
+	}
+	legacy := h.pluginChannel("doubao", "fullpeace")
+	legacy.Priority = common.GetPointer(int64(100))
+	h.install(t, legacy)
+	gravity := h.pluginChannel("doubao", "gravity-key")
+	setting := gravity.GetSetting()
+	setting.DoubaoAssetProtocol = "disabled"
+	gravity.SetSetting(setting)
+	gravity.Priority = common.GetPointer(int64(101))
+	require.NoError(t, gravity.Insert())
+	model.InitChannelCache()
+	for _, path := range []string{"/v1/assets", "/doubao/api/v3/assets?Action=ListAssets"} {
+		rec := send("POST", path, "{}", "application/json")
+		require.Equal(t, 503, rec.Code, rec.Body.String())
+		assert.Empty(t, h.upstream.captured())
+	}
+	rec := send("GET", "/v3/library/assets", "", "")
+	require.Equal(t, 200, rec.Code)
+	require.Len(t, h.upstream.captured(), 1)
+	assert.Equal(t, "Bearer fullpeace", h.upstream.captured()[0].Header.Get("Authorization"))
+	setting.DoubaoAssetProtocol = "gravity"
+	gravity.SetSetting(setting)
+	gravity.Priority = common.GetPointer(int64(1))
+	gravity.BaseURL = common.GetPointer(h.upstream.URL + "/proxy/doubao/")
+	h.install(t, gravity)
+	legacy.Id = 0
+	require.NoError(t, legacy.Insert())
+	model.InitChannelCache()
+	const multipart = "--bound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"pic.png\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\x00\xff\r\n--bound--\r\n"
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/doubao/api/v3/assets?Action=ListAssets&Version=2024-01-01", `{ "PageSize": 10 }`},
+		{"POST", "/v1/assets", `{"url":"https://example.org/a.png"}`},
+		{"POST", "/v1/assets", multipart},
+		{"GET", "/v1/assets?name=a%20b&tag=a&tag=b", ""},
+		{"GET", "/v1/assets/asset-1", ""},
+		{"PATCH", "/v1/assets/asset-1", `{"name":"demo"}`},
+		{"DELETE", "/v1/assets/asset-1", ""},
+		{"POST", "/v1/asset-groups", `{"name":"group"}`},
+		{"GET", "/v1/asset-groups?page=1", ""},
+		{"GET", "/v1/asset-groups/group-1", ""},
+		{"PATCH", "/v1/asset-groups/group-1", `{"name":"demo"}`},
+		{"DELETE", "/v1/asset-groups/group-1", ""},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			contentType := "application/json"
+			if tc.body == multipart {
+				contentType = "multipart/form-data; boundary=bound"
+			}
+			rec := send(tc.method, tc.path, tc.body, contentType)
+			if tc.method == "DELETE" {
+				require.Equal(t, 204, rec.Code)
+				assert.Empty(t, rec.Body.String())
+			} else {
+				require.Equal(t, 200, rec.Code, rec.Body.String())
+				assert.Equal(t, reply, rec.Body.String())
+			}
+			got := h.upstream.captured()
+			require.Len(t, got, 1)
+			assert.Equal(t, "Bearer gravity-key", got[0].Header.Get("Authorization"))
+			assert.Equal(t, tc.method, got[0].Method)
+			assert.Equal(t, "/proxy"+tc.path, got[0].URL)
+			assert.Equal(t, tc.body, got[0].Body)
+			assert.Equal(t, contentType, got[0].Header.Get("Content-Type"))
+		})
+	}
+	for _, tc := range []struct{ method, path string }{{"GET", "/doubao/api/v3/assets"}, {"POST", "/api/v3/assets"}, {"GET", "/doubao/v1/assets"}, {"PUT", "/v1/assets/asset-1"}, {"GET", "/v1/assets/%2e%2e"}} {
+		rec := send(tc.method, tc.path, "", "")
+		assert.GreaterOrEqual(t, rec.Code, 400, tc.path)
+		assert.Empty(t, h.upstream.captured())
+	}
+	common.MemoryCacheEnabled = false
+	gravity.BaseURL = common.GetPointer(h.upstream.URL)
+	h.install(t, gravity)
+	for _, path := range []string{"/v1/assets", "/doubao/api/v3/assets?Action=GetAsset"} {
+		rec := send("POST", path, "{}", "application/json")
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		got := h.upstream.captured()
+		require.Len(t, got, 1)
+		assert.Equal(t, path, got[0].URL)
+	}
+	rec = send("GET", "/v3/library/assets", "", "")
+	assert.Equal(t, 503, rec.Code)
+	assert.Empty(t, h.upstream.captured())
 }
 
 func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {

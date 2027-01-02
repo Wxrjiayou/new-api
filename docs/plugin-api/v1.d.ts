@@ -69,7 +69,7 @@ export type QueryIntent = {kind: "query"; taskIds: readonly string[]};
 export type TaskIntent = SubmitIntent | QueryIntent;
 export interface TaskRoute {method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; /** The vendor's own path; the host also serves it under /{key} unless its first segment is the key or a proper prefix of it. */ path: string; type: "submit" | "query" | "dynamic"; action?: string; /** Query routes: the path parameter carrying the gateway task id or, when the path has none, the query-string parameter of that name. Default "task_id". */ taskIdParam?: string; decode?: string; render: string; models?: readonly string[]; retainResult?: boolean}
 /** Doubao asset operations use the upstream library directly. */
-export type NativeRoute = TaskRoute | {method: "GET" | "POST" | "DELETE"; path: string; type: "asset"};
+export type NativeRoute = TaskRoute | {method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; type: "asset"};
 export type ProtocolName = "openai_responses" | "openai_video" | "openai_image";
 export type ResponsesMode = "stream" | "sync" | "background";
 export type ProtocolClaim =

@@ -13,6 +13,7 @@ import (
 )
 
 type ChannelSettings struct {
+	DoubaoAssetProtocol       string `json:"doubao_asset_protocol,omitempty"`
 	TaskPluginKey             string `json:"task_plugin_key,omitempty"`
 	ForceFormat               bool   `json:"force_format,omitempty"`
 	ThinkingToContent         bool   `json:"thinking_to_content,omitempty"`

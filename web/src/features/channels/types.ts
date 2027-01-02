@@ -110,6 +110,7 @@ export type Channel = z.infer<typeof channelSchema>
 // ============================================================================
 
 export interface ChannelSettings {
+  doubao_asset_protocol?: 'fullpeace' | 'gravity' | 'disabled'
   task_plugin_key?: string
   task_extend_plugin_keys?: string[]
   /** Request processing instance ids, in the order they run. */

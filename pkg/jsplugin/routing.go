@@ -43,6 +43,21 @@ type Route struct {
 	Models []string `json:"models,omitempty"`
 }
 
+// IsGravityAsset identifies the native Gravity routes. The Action prefix is
+// part of the vendor path, not a gateway alias.
+func (r Route) IsGravityAsset() bool {
+	if r.Type != RouteTypeAsset {
+		return false
+	}
+	switch r.Method + " " + r.Path {
+	case "POST /doubao/api/v3/assets",
+		"GET /v1/assets", "POST /v1/assets", "GET /v1/assets/:id", "PATCH /v1/assets/:id", "DELETE /v1/assets/:id",
+		"GET /v1/asset-groups", "POST /v1/asset-groups", "GET /v1/asset-groups/:id", "PATCH /v1/asset-groups/:id", "DELETE /v1/asset-groups/:id":
+		return true
+	}
+	return false
+}
+
 // ProtocolClaim is one entry of meta.protocols. Models narrows the protocol's
 // endpoint bindings to a subset of meta.models; empty binds every model.
 // Supports names the request forms a mode-bearing protocol accepts; decode
@@ -922,7 +937,9 @@ func validateRoute(route *Route) error {
 			"POST /v3/asset", "POST /v3/asset/", "POST /v3/asset/:model",
 			"POST /v3/assets", "POST /v3/assets/:action", "GET /v3/assets/:id", "DELETE /v3/assets/:id":
 		default:
-			return fmt.Errorf("unsupported asset route %s %s", route.Method, route.Path)
+			if !route.IsGravityAsset() {
+				return fmt.Errorf("unsupported asset route %s %s", route.Method, route.Path)
+			}
 		}
 	case RouteTypeSubmit:
 		if route.Decode == "" || route.Render == "" || route.TaskIDParam != "" {
@@ -1025,6 +1042,9 @@ func PluginRouteBindings(plugin *LoadedPlugin) []RouteBinding {
 			continue
 		}
 		bindings = append(bindings, RouteBinding{Plugin: plugin, Route: route})
+		if route.IsGravityAsset() {
+			continue
+		}
 		pinned := route
 		pinned.Path = "/" + key + route.Path
 		shape, _ := routePathShape(pinned.Path)

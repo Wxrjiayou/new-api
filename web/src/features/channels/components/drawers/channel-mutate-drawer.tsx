@@ -199,6 +199,7 @@ import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
   supportsNewAPIUpstream,
+  supportsDoubaoAssets,
 } from '../../lib/channel-plugin-extensions'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
@@ -343,6 +344,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http_protocol',
   'http2_connection_shards',
   'tls_insecure_skip_verify',
+  'doubao_asset_protocol',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
   'system_prompt',
@@ -362,7 +364,6 @@ const SENSITIVE_FORM_FIELDS = [
   'plugin_config',
   'plugin_config_draft',
 ] satisfies (keyof ChannelFormValues)[]
-
 
 function parseSettingsRecord(
   settings: string | undefined
@@ -852,6 +853,11 @@ export function ChannelMutateDrawer({
           (item) => item.key === currentTaskPluginKey
         )
       : undefined
+  const assetProtocols = [
+    { value: 'fullpeace', label: 'FullPeace' },
+    { value: 'gravity', label: 'Gravity' },
+    { value: 'disabled', label: t('Disabled') },
+  ]
   const providerLabel =
     boundTaskPlugin?.name ||
     (currentType === CHANNEL_TYPE_TASK_PLUGIN && currentTaskPluginKey) ||
@@ -2143,9 +2149,7 @@ export function ChannelMutateDrawer({
             <div className='space-y-0.5'>
               <FormLabel>{t('Force Claude Format')}</FormLabel>
               <FormDescription>
-                {t(
-                  'Master switch: enable both body and header normalization'
-                )}
+                {t('Master switch: enable both body and header normalization')}
               </FormDescription>
             </div>
             <FormControl>
@@ -4561,6 +4565,51 @@ export function ChannelMutateDrawer({
                         </AlertDescription>
                       </Alert>
                     )}
+                  </FormItem>
+                )}
+              />
+            )}
+
+            {supportsDoubaoAssets(
+              currentType,
+              currentTaskPluginKey,
+              currentTaskExtendPluginKeys
+            ) && (
+              <FormField
+                control={form.control}
+                name='doubao_asset_protocol'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Doubao asset library')}</FormLabel>
+                    <Select
+                      disabled={sensitiveLocked}
+                      items={assetProtocols}
+                      value={field.value ?? 'fullpeace'}
+                      onValueChange={field.onChange}
+                    >
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectGroup>
+                          {assetProtocols.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    {field.value === 'gravity' && (
+                      <FormDescription>
+                        {t(
+                          'For Gravity, keep /doubao in the video base URL. Asset requests use the correct path automatically.'
+                        )}
+                      </FormDescription>
+                    )}
+                    <FormMessage />
                   </FormItem>
                 )}
               />

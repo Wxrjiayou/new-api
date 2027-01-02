@@ -27,10 +27,18 @@ func RelayDoubaoAsset(c *gin.Context) {
 			return
 		}
 	}
-	path := strings.TrimPrefix(c.Request.URL.EscapedPath(), "/doubao")
-	if !strings.HasPrefix(path, "/v3/") {
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid asset path"})
-		return
+	settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	path := c.Request.URL.EscapedPath()
+	if settings.DoubaoAssetProtocol == "gravity" {
+		// Video tasks need the configured /doubao suffix. Only asset routes
+		// supply their own complete path relative to the upstream root.
+		base = strings.TrimSuffix(base, "/doubao")
+	} else {
+		path = strings.TrimPrefix(path, "/doubao")
+		if !strings.HasPrefix(path, "/v3/") {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid asset path"})
+			return
+		}
 	}
 	var body io.Reader
 	if c.Request.Body != nil && c.Request.Body != http.NoBody {
@@ -60,7 +68,6 @@ func RelayDoubaoAsset(c *gin.Context) {
 			req.Header.Set(name, value)
 		}
 	}
-	settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
 	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelSetting: settings}}
 	resp, err := channel.DoRequest(c, req, info)
 	if err != nil {

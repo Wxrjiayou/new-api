@@ -46,6 +46,46 @@ function settingsOf(payload: { settings?: string | null }) {
 }
 
 describe('plugin channel settings', () => {
+  test.each(['gravity', 'disabled'])(
+    'round trips the %s asset setting without changing the video URL',
+    (protocol) => {
+      const baseUrl = 'https://api.example.org/doubao'
+      const { channel } = transformFormDataToCreatePayload(
+        pluginForm({
+          task_plugin_key: 'doubao',
+          doubao_asset_protocol: protocol,
+          base_url: baseUrl,
+        })
+      )
+      const saved = channelSchema.parse({
+        ...channel,
+        other: '',
+        remark: '',
+        id: 7,
+        status: 1,
+        created_time: 1,
+        test_time: 0,
+        response_time: 0,
+        balance_updated_time: 0,
+      })
+      const form = transformChannelToFormDefaults(saved)
+      expect(form.doubao_asset_protocol).toBe(protocol)
+      const update = transformFormDataToUpdatePayload(form, 7)
+      expect(update.base_url).toBe(baseUrl)
+      expect(JSON.parse(update.setting ?? '{}')).toMatchObject({
+        task_plugin_key: 'doubao',
+        doubao_asset_protocol: protocol,
+      })
+      const other = transformFormDataToUpdatePayload(
+        { ...form, task_plugin_key: 'another' },
+        7
+      )
+      expect(JSON.parse(other.setting ?? '{}')).not.toHaveProperty(
+        'doubao_asset_protocol'
+      )
+    }
+  )
+
   test('saves the plugin settings the administrator set next to other settings', () => {
     const settings = settingsOf(
       transformFormDataToCreatePayload(

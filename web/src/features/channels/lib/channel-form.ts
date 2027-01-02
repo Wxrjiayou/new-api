@@ -40,7 +40,10 @@ import {
   stringifyAdvancedCustomConfig,
   validateAdvancedCustomConfig,
 } from './advanced-custom'
-import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
+import {
+  readTaskExtendPluginKeys,
+  supportsDoubaoAssets,
+} from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -208,6 +211,9 @@ export const channelFormSchema = z
     type: z.number().min(0, ERROR_MESSAGES.REQUIRED_TYPE),
     base_url: z.string().optional(),
     task_plugin_key: z.string().optional(),
+    doubao_asset_protocol: z
+      .enum(['fullpeace', 'gravity', 'disabled'])
+      .optional(),
     task_extend_plugin_keys: z.array(z.string()).optional(),
     request_plugins: z.array(z.string()).optional(),
     key: z.string(),
@@ -446,6 +452,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   type: 1,
   base_url: '',
   task_plugin_key: '',
+  doubao_asset_protocol: 'fullpeace',
   task_extend_plugin_keys: [],
   request_plugins: [],
   key: '',
@@ -523,6 +530,8 @@ export function transformChannelToFormDefaults(
   // Parse channel extra settings from setting field
   let extraSettings = {
     task_plugin_key: '',
+    doubao_asset_protocol:
+      'fullpeace' as ChannelFormValues['doubao_asset_protocol'],
     task_extend_plugin_keys: [] as string[],
     request_plugins: [] as string[],
     force_format: false,
@@ -549,6 +558,7 @@ export function transformChannelToFormDefaults(
       )
       extraSettings = {
         task_plugin_key: parsed.task_plugin_key || '',
+        doubao_asset_protocol: parsed.doubao_asset_protocol || 'fullpeace',
         task_extend_plugin_keys: readTaskExtendPluginKeys(channel.type, parsed),
         request_plugins: Array.isArray(parsed.request_plugins)
           ? parsed.request_plugins.filter(
@@ -699,6 +709,14 @@ export function transformChannelToFormDefaults(
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
   const settingObj: Record<string, unknown> = {
+    doubao_asset_protocol:
+      supportsDoubaoAssets(
+        formData.type,
+        formData.task_plugin_key,
+        formData.task_extend_plugin_keys
+      ) && formData.doubao_asset_protocol !== 'fullpeace'
+        ? formData.doubao_asset_protocol
+        : undefined,
     task_plugin_key:
       formData.type === CHANNEL_TYPE_TASK_PLUGIN
         ? formData.task_plugin_key?.trim() || ''

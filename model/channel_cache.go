@@ -123,7 +123,7 @@ func SyncChannelCache(frequency int) {
 
 // SelectAssetChannel considers each channel once regardless of its model list.
 // A pin narrows the current group's candidates and cannot grant access to another group.
-func SelectAssetChannel(groups []string, constraints *dto.ChannelConstraints) (*Channel, string, error) {
+func SelectAssetChannel(groups []string, constraints *dto.ChannelConstraints, protocol string) (*Channel, string, error) {
 	var channels []*Channel
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
@@ -161,6 +161,19 @@ func SelectAssetChannel(groups []string, constraints *dto.ChannelConstraints) (*
 				continue
 			}
 			if ok, _ := ChannelSatisfiesFilters(ch, "", constraints.Filters); !ok {
+				continue
+			}
+			// Existing channels predate protocol selection and serve FullPeace.
+			// Skip malformed settings without clearing them on a cached channel.
+			var setting kitdto.ChannelSettings
+			if ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &setting) != nil {
+				continue
+			}
+			configured := setting.DoubaoAssetProtocol
+			if configured == "" {
+				configured = "fullpeace"
+			}
+			if configured != protocol {
 				continue
 			}
 			if ch.GetBaseURL() == "" || strings.TrimSpace(ch.Key) == "" {
